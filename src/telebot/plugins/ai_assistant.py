@@ -1,0 +1,316 @@
+"""AI assistant plugin: .ai, .sum/.summarize, .draft, and .autoreply."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import defaultdict, deque
+
+from telethon import events
+
+from telebot.commands import BotContext
+from telebot.services.ai import AIError, ChatMessage
+from telebot.utils.telegram import edit_or_reply, format_display_name, resolve_chat
+
+logger = logging.getLogger(__name__)
+
+_DEFAULT_SUMMARY_PROMPT = (
+    "Summarize the following Telegram conversation clearly using short bullet points: "
+    "key topics, decisions, action items, and open questions."
+)
+_DEFAULT_DRAFT_PROMPT = (
+    "Draft a concise, natural Telegram reply for me based on the recent messages and instruction. "
+    "Return only the reply text ready to send."
+)
+
+
+async def _collect_transcript(ctx: BotContext, chat_id: int, limit: int) -> list[str]:
+    entries: list[str] = []
+    async for msg in ctx.client.iter_messages(chat_id, limit=limit):
+        text = (getattr(msg, "raw_text", None) or "").strip()
+        if not text or ctx.is_command_text(text):
+            continue
+        sender = await msg.get_sender()
+        name = "Me" if getattr(msg, "out", False) else format_display_name(sender)
+        entries.append(f"{name}: {text}")
+    entries.reverse()
+    return entries
+
+
+async def _deliver_ai_output(ctx: BotContext, event, text: str, *, send_to_me: bool) -> None:
+    if send_to_me:
+        await ctx.client.send_message("me", text)
+        if getattr(event, "out", False):
+            try:
+                await event.delete()
+                return
+            except Exception:
+                pass
+        await edit_or_reply(event, "Sent result to **Saved Messages**.")
+        return
+    await edit_or_reply(event, text)
+
+
+def setup(ctx: BotContext) -> None:
+    prefix = ctx.settings.command_prefix
+    chat_histories: dict[int, deque[ChatMessage]] = defaultdict(lambda: deque(maxlen=10))
+    last_autoreply_at: dict[int, float] = {}
+
+    @ctx.command(
+        "ai",
+        category="AI",
+        description="Ask the configured AI model (supports replying to text, images, PDFs, or voice).",
+        usage=f"{prefix}ai <prompt>",
+    )
+    async def cmd_ai(ctx: BotContext, event, args: str) -> None:
+        prompt = args.strip()
+        replied = await event.get_reply_message() if getattr(event, "is_reply", False) else None
+        replied_text = (getattr(replied, "raw_text", None) or "").strip() if replied else ""
+        has_media = bool(
+            (replied is not None and getattr(replied, "media", None) is not None)
+            or getattr(event, "media", None) is not None
+        )
+
+        if not prompt and not replied_text and not has_media:
+            await edit_or_reply(event, f"Usage: `{prefix}ai <prompt>` (or reply to a message/media).")
+            return
+
+        if replied_text:
+            sender = await replied.get_sender()
+            sender_name = format_display_name(sender)
+            combined = (
+                f"Context message from {sender_name}:\n{replied_text}\n\n"
+                f"Request: {prompt or 'Respond to or explain this message.'}"
+            )
+        else:
+            combined = prompt or "Analyze the attached image, document, or voice message."
+
+        if getattr(event, "out", False):
+            await edit_or_reply(event, "Thinking...")
+
+        try:
+            if ctx.agent is not None:
+                chat = await event.get_chat()
+                chat_title = format_display_name(chat, fallback=str(event.chat_id))
+                reply = await ctx.agent.run_owner_assistant(
+                    chat_id=event.chat_id,
+                    chat_title=chat_title,
+                    prompt=combined,
+                    replied_message=replied,
+                    current_message=event,
+                )
+            else:
+                reply = await ctx.ai.complete(combined)
+        except AIError as exc:
+            await edit_or_reply(event, f"**AI error:** {exc}")
+            return
+
+        await edit_or_reply(event, reply)
+
+    @ctx.command(
+        "sum",
+        category="AI",
+        description="Summarize recent messages in the current chat (use --me to send privately).",
+        usage=f"{prefix}sum [count=30] [--me]",
+        aliases=("summarize",),
+    )
+    async def cmd_sum(ctx: BotContext, event, args: str) -> None:
+        tokens = args.split()
+        send_to_me = "--me" in tokens
+        count = 30
+        for tok in tokens:
+            if tok == "--me":
+                continue
+            try:
+                count = int(tok)
+            except ValueError:
+                await edit_or_reply(event, f"Usage: `{prefix}sum [count] [--me]`")
+                return
+
+        count = max(1, min(count, 200))
+        if getattr(event, "out", False) and not send_to_me:
+            await edit_or_reply(event, f"Summarizing last `{count}` messages...")
+
+        transcript = await _collect_transcript(ctx, event.chat_id, count)
+        if not transcript:
+            await edit_or_reply(event, "No text messages found to summarize.")
+            return
+
+        chat = await event.get_chat()
+        chat_title = format_display_name(chat, fallback=str(event.chat_id))
+        prompt = f"Chat: {chat_title}\n\n" + "\n".join(transcript)
+        try:
+            summary = await ctx.ai.complete(prompt, system_prompt=_DEFAULT_SUMMARY_PROMPT)
+        except AIError as exc:
+            await edit_or_reply(event, f"**AI error:** {exc}")
+            return
+
+        header = f"**Summary of {chat_title} ({len(transcript)} messages):**\n\n"
+        await _deliver_ai_output(ctx, event, header + summary, send_to_me=send_to_me)
+
+    @ctx.command(
+        "draft",
+        category="AI",
+        description="Draft a reply from recent chat context (use --me to send to Saved Messages).",
+        usage=f"{prefix}draft [instruction] [--me]",
+    )
+    async def cmd_draft(ctx: BotContext, event, args: str) -> None:
+        tokens = args.split()
+        send_to_me = "--me" in tokens
+        instruction = " ".join(tok for tok in tokens if tok != "--me").strip()
+
+        transcript = await _collect_transcript(ctx, event.chat_id, 15)
+        replied = await event.get_reply_message() if getattr(event, "is_reply", False) else None
+        replied_text = (getattr(replied, "raw_text", None) or "").strip() if replied else ""
+
+        if not transcript and not replied_text:
+            await edit_or_reply(event, "No recent context found to draft a reply.")
+            return
+
+        parts: list[str] = []
+        if transcript:
+            parts.append("Recent conversation:\n" + "\n".join(transcript))
+        if replied_text:
+            parts.append("Specific message to reply to:\n" + replied_text)
+        parts.append("Instruction: " + (instruction or "Write a helpful, natural reply."))
+
+        try:
+            draft = await ctx.ai.complete("\n\n".join(parts), system_prompt=_DEFAULT_DRAFT_PROMPT)
+        except AIError as exc:
+            await edit_or_reply(event, f"**AI error:** {exc}")
+            return
+
+        output = f"**Draft reply:**\n{draft}" if send_to_me else draft
+        await _deliver_ai_output(ctx, event, output, send_to_me=send_to_me)
+
+    @ctx.command(
+        "autoreply",
+        category="AI",
+        description="Configure AI auto-reply per chat or for all private DMs.",
+        usage=(
+            f"{prefix}autoreply status | {prefix}autoreply <on|off> [chat] | "
+            f"{prefix}autoreply dm <on|off> | {prefix}autoreply [dm] prompt <text|clear>"
+        ),
+    )
+    async def cmd_autoreply(ctx: BotContext, event, args: str) -> None:
+        tokens = args.split()
+        if not tokens or tokens[0].lower() == "status":
+            rules = ctx.storage.list_autoreply_rules()
+            if not rules:
+                await edit_or_reply(
+                    event,
+                    f"AI auto-reply is off everywhere. Enable here with `{prefix}autoreply on` or for DMs with `{prefix}autoreply dm on`.",
+                )
+                return
+            lines = ["**AI Auto-Reply Rules**"]
+            for rule in rules:
+                state = "ON" if rule.enabled else "OFF"
+                custom = f" | prompt: `{rule.system_prompt[:60]}`" if rule.system_prompt else ""
+                lines.append(f"- `{rule.scope}` [{state}]{custom}")
+            await edit_or_reply(event, "\n".join(lines))
+            return
+
+        is_dm = tokens[0].lower() == "dm"
+        sub_tokens = tokens[1:] if is_dm else tokens
+        if not sub_tokens:
+            await edit_or_reply(event, f"Usage: `{prefix}autoreply dm <on|off|prompt ...>`")
+            return
+
+        action = sub_tokens[0].lower()
+        if action in {"on", "off"}:
+            enabled = action == "on"
+            if is_dm:
+                rule = ctx.storage.set_autoreply_rule("dm", enabled=enabled)
+                label = "private DMs"
+            else:
+                if len(sub_tokens) > 1:
+                    target_id, target_title = await resolve_chat(ctx.client, sub_tokens[1])
+                else:
+                    target_id = event.chat_id
+                    chat = await event.get_chat()
+                    target_title = format_display_name(chat, fallback=str(target_id))
+                rule = ctx.storage.set_autoreply_rule(f"chat:{target_id}", enabled=enabled)
+                label = f"{target_title} (`{target_id}`)"
+            await edit_or_reply(
+                event,
+                f"AI auto-reply for **{label}** (`{rule.scope}`) is now **{'ON' if rule.enabled else 'OFF'}**.",
+            )
+            return
+
+        if action == "prompt":
+            prompt_text = " ".join(sub_tokens[1:]).strip()
+            if not prompt_text:
+                await edit_or_reply(event, f"Usage: `{prefix}autoreply [dm] prompt <text|clear>`")
+                return
+            scope = "dm" if is_dm else f"chat:{event.chat_id}"
+            new_prompt = "" if prompt_text.lower() == "clear" else prompt_text
+            ctx.storage.set_autoreply_rule(scope, system_prompt=new_prompt)
+            msg = (
+                f"Cleared custom AI auto-reply prompt for `{scope}`."
+                if not new_prompt
+                else f"Updated AI auto-reply prompt for `{scope}`."
+            )
+            await edit_or_reply(event, msg)
+            return
+
+        if action == "clear":
+            scope = "dm" if is_dm else f"chat:{event.chat_id}"
+            chat_histories.pop(event.chat_id, None)
+            ctx.storage.set_autoreply_rule(scope, enabled=False, system_prompt="")
+            await edit_or_reply(event, f"Reset AI auto-reply state for `{scope}`.")
+            return
+
+        await edit_or_reply(
+            event,
+            f"Usage: `{prefix}autoreply <status|on|off|dm on|dm off|prompt ...>`",
+        )
+
+    async def on_incoming(event) -> None:
+        text = (getattr(event, "raw_text", None) or "").strip()
+        if not text or getattr(event, "sender_id", None) == 777000:
+            return
+        if getattr(event, "is_channel", False) and not getattr(event, "is_group", False):
+            return
+
+        chat_rule = ctx.storage.get_autoreply_rule(f"chat:{event.chat_id}")
+        active_rule = chat_rule if (chat_rule and chat_rule.enabled) else None
+        if active_rule is None and getattr(event, "is_private", False):
+            dm_rule = ctx.storage.get_autoreply_rule("dm")
+            if dm_rule and dm_rule.enabled:
+                active_rule = dm_rule
+        if active_rule is None:
+            return
+
+        sender = await event.get_sender()
+        if getattr(sender, "bot", False):
+            return
+        if not ctx.ai.is_configured:
+            return
+
+        now = time.monotonic()
+        last = last_autoreply_at.get(event.chat_id)
+        if last is not None and (now - last) < ctx.settings.ai_autoreply_cooldown:
+            return
+
+        history = chat_histories[event.chat_id]
+        sender_name = format_display_name(sender)
+        user_turn = text if getattr(event, "is_private", False) else f"{sender_name}: {text}"
+        sys_prompt = active_rule.system_prompt or ctx.settings.ai_system_prompt
+
+        try:
+            reply = await ctx.ai.complete(
+                user_turn,
+                system_prompt=sys_prompt,
+                history=list(history),
+            )
+        except AIError as exc:
+            logger.warning("AI auto-reply skipped for chat %s: %s", event.chat_id, exc)
+            return
+
+        last_autoreply_at[event.chat_id] = now
+        history.append(ChatMessage(role="user", content=user_turn))
+        history.append(ChatMessage(role="assistant", content=reply))
+        await event.reply(reply)
+
+    ctx.add_listener(on_incoming, events.NewMessage(incoming=True))
+

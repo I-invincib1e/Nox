@@ -1,0 +1,386 @@
+# Telebot — Modular Telegram Userbot & Autonomous AI Companion
+
+A modular Telegram MTProto userbot built with **Python** (`>=3.11`, verified on `3.14.0`) and **Telethon** (`>=1.46.0`). It runs on your personal Telegram account with interactive terminal login, SQLite persistence, auto-discovered plugins, message forwarding/archiving, keyword monitoring, and a model-independent **Autonomous AI Companion** powered by **Google Gemini** (or OpenAI-compatible / local Ollama endpoints).
+
+---
+
+## Table of Contents
+
+1. [Features Overview](#features-overview)
+2. [Project Architecture](#project-architecture)
+3. [Autonomous Message Pipeline](#autonomous-message-pipeline)
+4. [Installation & First Login](#installation--first-login)
+5. [Environment Variables Reference](#environment-variables-reference)
+6. [AI Provider Configuration](#ai-provider-configuration)
+7. [System Prompt & Operating Modes](#system-prompt--operating-modes)
+8. [The `/boot` Sequence](#the-boot-sequence)
+9. [Complete Command Reference](#complete-command-reference)
+10. [Layered Memory & Privacy Boundaries](#layered-memory--privacy-boundaries)
+11. [Tool Registry, Permissions & Security](#tool-registry-permissions--security)
+12. [Writing Custom Plugins](#writing-custom-plugins)
+13. [Testing & Verification](#testing--verification)
+14. [Operational Safety Notes](#operational-safety-notes)
+
+---
+
+## Features Overview
+
+- **Dual-Prefix Command Dispatcher (`.` and `/`)**: Runs owner commands from Saved Messages or any chat using `.` or `/` prefixes (`COMMAND_PREFIXES=.,/`), with strict `owner_only=True` isolation for sensitive autonomy controls (`/boot`, `/auto`).
+- **Dynamic Plugin Loader**: Automatically discovers and initializes all modules in `src/telebot/plugins/` at startup via `setup(ctx)` with per-plugin error isolation.
+- **Autonomous AI Companion (`/boot`, `/auto`)**:
+  - **Private Mode** (`.ai` / `/ai`): Personal assistant with access to `personal` + `global` long-term memory, workspace files, web search, notes, and multimodal attachments (images, PDFs, voice/audio, code/text files).
+  - **Group Mode — Active Participant** (`/auto group on`): Per-group async queues evaluate ongoing discussions, retrieve group + shared global knowledge, decide whether a response adds value, adapt tone (`casual`, `technical`, `educational`, `research`, `humorous`, `professional`), and record decision reasoning for `/auto think`.
+  - **Model-Independent Autonomy Controller**: Enforces global `ON`/`OFF`, `/auto pause`, quiet hours, per-group enable/mute, per-group & global hourly rate limits, cooldowns, duplicate suppression, and **immediate task/epoch cancellation on `/auto off`**.
+- **Layered Memory System (`data/memory.db`)**: Separates `personal`, `group`, and `global` shared memories with provenance, timestamps, confidence scores, and hybrid semantic + lexical search.
+- **Permissioned Tool System**: Level 1–3 tool registry validating schemas, timeouts, output caps, workspace boundaries, and public URL SSRF rules.
+- **Core Utilities & AFK**: `.ping`, `.alive`, `.help`, `.id`, `.afk`, and `.unafk` (with per-chat cooldown and optional auto-clear on outgoing non-command messages).
+- **Forwarding, Monitoring & Auto-Archiving**:
+  - `.fwd`: Forward messages between chats with substring or `re:` regex filters, anti-loop protection, and fallback attribution copy when forwarding is restricted.
+  - `.archive`: Mirror messages to Saved Messages (`me`), another chat, or local SQLite storage with `.archive search <query>`.
+  - `.watch`: Monitor incoming messages across all chats or a specific chat by keyword or `--regex` and send jump-link alerts.
+- **On-Demand Chat Utilities**: `.sum` / `.summarize` (with `--me` stealth delivery), `.draft` (with `--me`), and `.autoreply` (opt-in per chat or private DMs).
+
+---
+
+## Project Architecture
+
+```text
+Telebot/
+├── main.py                              # CLI entrypoint (`python main.py`), adds src/ to sys.path
+├── pyproject.toml                       # Package metadata and pytest/asyncio config
+├── requirements.txt                     # Runtime dependencies (telethon, python-dotenv, httpx)
+├── .env.example                         # Environment template
+├── .env                                 # Local secrets & config (gitignored)
+├── prompts/
+│   └── system_prompt.md                 # Personal Autonomous AI Agent identity & policy prompt
+├── data/                                # Runtime state & sessions (gitignored)
+│   ├── <SESSION_NAME>.session           # Telethon MTProto SQLite session
+│   ├── userbot.db                       # AFK, forwarding, watch, archive, and autoreply state
+│   ├── memory.db                        # Layered memories, global autonomy state, and group settings
+│   ├── conversations/                   # Per-chat JSONL conversation logs (<chat_id>.jsonl)
+│   └── notes/                           # Markdown notes created by the `note_writer` tool
+├── src/telebot/
+│   ├── config.py                        # Validated Settings dataclass loaded from .env & prompt file
+│   ├── client.py                        # Telethon client lifecycle, login prompt, and startup boot
+│   ├── commands.py                      # CommandRegistry, BotContext, multi-prefix & owner-only auth
+│   ├── plugins_loader.py                # Auto-discovery of src/telebot/plugins/*.py
+│   ├── storage.py                       # SQLite persistence for core userbot rules & AFK state
+│   ├── agent/
+│   │   ├── controller.py                # Model-independent AutonomyController, quiet hours & limits
+│   │   ├── core.py                      # AgentCore: per-group queues, multimodal extraction, pipeline
+│   │   ├── decision_engine.py           # Group relevance evaluation & bounded tool-calling loop
+│   │   ├── permissions.py               # PermissionLevel (1-3) & workspace path boundary checks
+│   │   └── tool_registry.py             # Schema validation, timeouts, permission & output caps
+│   ├── memory/
+│   │   ├── database.py                  # MemoryDatabase (memories, autonomy_global, group_settings)
+│   │   ├── retrieval.py                 # Hybrid semantic (embeddings) + lexical search & isolation
+│   │   └── manager.py                   # MemoryManager: save, search, forget, stats, JSONL logging
+│   ├── services/
+│   │   └── ai.py                        # AIService: Gemini (text/multimodal/JSON/embed) & OpenAI/Ollama
+│   ├── tools/
+│   │   └── builtin.py                   # Level 1/2 tools (memory, web search/reader, files, notes)
+│   ├── utils/
+│   │   └── telegram.py                  # Message splitting, safe edit/reply, entity resolution, links
+│   └── plugins/
+│       ├── core.py                      # .ping, .alive, .help, .id
+│       ├── afk.py                       # .afk, .unafk, cooldown responder & auto-clear
+│       ├── forwarding.py                # .fwd and .archive rules + loop-safe forwarding
+│       ├── monitor.py                   # .watch keyword/regex monitor + alerts
+│       ├── ai_assistant.py              # .ai, .sum/.summarize, .draft, .autoreply
+│       └── boot_and_auto.py             # /boot and /auto commands + group ingestion listener
+└── tests/
+    ├── test_agent_autonomy.py           # /boot, /auto, memory boundaries, tool guards, Gemini checks
+    ├── test_ai_service.py               # OpenAI, Gemini, and Ollama HTTP adapters
+    ├── test_commands.py                 # Prefix parsing, aliases, authorization, error isolation
+    ├── test_config.py                   # Settings validation, env overrides, provider defaults
+    ├── test_plugins.py                  # End-to-end tests for core, afk, forwarding, watch, AI
+    ├── test_plugins_loader.py           # Plugin discovery & broken-plugin isolation
+    ├── test_storage.py                  # SQLite persistence & deduplication tests
+    └── test_utils.py                    # Message splitting, arg parsing, client factory, CLI checks
+```
+
+---
+
+## Autonomous Message Pipeline
+
+Every eligible incoming group message flows asynchronously through `AgentCore` (`src/telebot/agent/core.py`):
+
+1. **Non-blocking Ingestion**: `boot_and_auto.py` filters out commands and routes incoming group messages to `agent.enqueue_group_event(event)`.
+2. **Per-Group Queue**: Messages enter a per-group `asyncio.Queue` (`maxsize=50`) drained sequentially by a dedicated worker task to preserve message order.
+3. **Controller Pre-Check**: `AutonomyController.check_group_eligibility()` verifies global `enabled`, pause expiry, quiet hours, group `enabled` and not `muted`, group cooldown, and per-group + global hourly limits.
+4. **Media & Context Buffering**: Downloads supported attachments (`image/*`, `audio/*`, `application/pdf`, `text/*`, `application/json`, capped at 8 MB) and appends the turn to the short context buffer + `data/conversations/<chat_id>.jsonl`.
+5. **Scoped Memory Retrieval**: Queries `MemoryManager.search(..., include_personal=False)` so only that group's memory and shared `global` knowledge are retrieved.
+6. **Conversation Intelligence**: `DecisionEngine.evaluate_group_message()` scores relevance, checks whether the message is already answered or casual banter, picks a response style, and logs a `DecisionTrace` for `/auto think`.
+7. **Bounded Tool Loop**: If a response is warranted, `DecisionEngine.generate_with_tools()` executes up to 3 validated tool rounds (`PermissionLevel <= RESTRICTED`).
+8. **Duplicate & Final Stop Guard**: Checks `is_duplicate_reply()`, then **re-checks `AutonomyController.check_group_eligibility(chat_id, expected_epoch=epoch)` immediately before sending**. If `/auto off` ran at any point during generation, sending is aborted.
+9. **Flood-Safe Delivery**: Splits replies over 4000 characters and handles Telegram `FloodWaitError` by sleeping the requested duration.
+
+---
+
+## Installation & First Login
+
+### 1. Get Telegram API Credentials
+1. Sign in at [https://my.telegram.org](https://my.telegram.org).
+2. Open **API development tools** and create an app to obtain your `API_ID` and `API_HASH`.
+
+### 2. Set Up Virtual Environment & Dependencies
+```powershell
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+*(For running tests as well: `pip install -e ".[dev]"`.)*
+
+### 3. Configure `.env`
+```powershell
+Copy-Item .env.example .env
+```
+Edit `.env` and fill in at minimum:
+- `API_ID` and `API_HASH`
+- `AI_API_KEY` (for Gemini or OpenAI-compatible providers; omit for local Ollama)
+- Optionally `PHONE_NUMBER` (e.g. `+15551234567`)
+
+### 4. Start & Authenticate
+Run directly in your own PowerShell or VS Code terminal:
+```powershell
+.venv\Scripts\python.exe main.py
+```
+On first run, Telethon prompts in the terminal for:
+1. Phone number (if `PHONE_NUMBER` is blank)
+2. Verification code sent to your Telegram app/SMS
+3. Two-Step Verification password (if enabled — `getpass` hides keystrokes on screen while typing or pasting; press **Enter** when done)
+
+Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (gitignored), so future launches connect automatically.
+
+---
+
+## Environment Variables Reference
+
+| Variable | Default | Description |
+|---|---|---|
+| `API_ID` | *(required)* | Telegram numeric API ID from `my.telegram.org` |
+| `API_HASH` | *(required)* | Telegram API hash from `my.telegram.org` |
+| `SESSION_NAME` | `userbot` | Session file name under `data/<SESSION_NAME>.session` |
+| `SESSION_STRING` | `""` | Optional Telethon `StringSession` instead of local `.session` file |
+| `PHONE_NUMBER` | `""` | Optional phone number prefill (`+countrycode...`) |
+| `COMMAND_PREFIX` | `.` | Primary command prefix for display/help |
+| `COMMAND_PREFIXES` | `.,/` | Comma-separated accepted command prefixes |
+| `DATABASE_PATH` | `data/userbot.db` | SQLite path for AFK, forwarding, watch, archive, and autoreply rules |
+| `MEMORY_DATABASE_PATH` | `data/memory.db` | SQLite path for agent memory and autonomy state |
+| `AGENT_WORKSPACE_DIR` | `.` | Root directory permitted for `workspace_file_reader` and `note_writer` |
+| `LOG_LEVEL` | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `OWNER_IDS` | `""` | Optional extra user IDs allowed to invoke non-owner commands (`owner_only` commands like `/boot` and `/auto` remain locked to your account) |
+| `AFK_COOLDOWN_SECONDS` | `300` | Per-chat cooldown between AFK auto-replies |
+| `AFK_AUTO_CLEAR` | `true` | Automatically clear AFK when you send a non-command outgoing message |
+| `ALERT_TARGET` | `me` | Destination for `.watch` alerts (`me` = Saved Messages, chat ID, or `@username`) |
+| `ARCHIVE_TARGET` | `me` | Default destination for `.archive add` |
+| `AI_PROVIDER` | `gemini` | Active AI backend: `gemini`, `openai`, or `ollama` |
+| `AI_API_KEY` | `""` | API key for Gemini or OpenAI-compatible endpoint |
+| `AI_BASE_URL` | *(per provider)* | Optional endpoint override |
+| `AI_MODEL` | *(per provider)* | Model ID (defaults: `gemini-2.5-flash`, `gpt-4o-mini`, `llama3.2`) |
+| `AI_SYSTEM_PROMPT_FILE` | `prompts/system_prompt.md` | Markdown file loaded as the agent system prompt |
+| `AI_SYSTEM_PROMPT` | *(concise fallback)* | Fallback prompt if `AI_SYSTEM_PROMPT_FILE` is unset |
+| `AI_MAX_TOKENS` | `1200` | Max output tokens per generation (`>= 1`) |
+| `AI_TEMPERATURE` | `0.7` | Sampling temperature (`0.0` to `2.0`) |
+| `AI_TIMEOUT_SECONDS` | `30` | HTTP request timeout in seconds (`>= 1`) |
+| `AI_AUTOREPLY_COOLDOWN` | `20` | Minimum seconds between `.autoreply` responses per chat |
+| `AUTO_BOOT_ON_START` | `true` | Initialize `AgentCore` automatically on startup |
+| `AUTO_DEFAULT_HOURLY_LIMIT` | `5` | Default autonomous replies per hour per group |
+| `AUTO_GLOBAL_HOURLY_LIMIT` | `20` | Global autonomous replies per hour across all groups |
+| `AUTO_GROUP_COOLDOWN_SECONDS` | `15` | Minimum seconds between autonomous replies in the same group |
+
+---
+
+## AI Provider Configuration
+
+- **Google Gemini (Default)**:
+  ```ini
+  AI_PROVIDER=gemini
+  AI_API_KEY=your_gemini_api_key
+  AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
+  AI_MODEL=gemini-2.5-flash
+  ```
+  Supports text, structured JSON decisions (`responseMimeType`), multimodal `inlineData` (images, PDFs, audio), and embeddings (`text-embedding-004`).
+
+- **OpenAI / OpenRouter / Groq / OpenAI-Compatible**:
+  ```ini
+  AI_PROVIDER=openai
+  AI_API_KEY=your_api_key
+  AI_BASE_URL=https://api.openai.com/v1
+  AI_MODEL=gpt-4o-mini
+  ```
+
+- **Local Ollama (no API key required)**:
+  ```ini
+  AI_PROVIDER=ollama
+  AI_BASE_URL=http://localhost:11434/v1
+  AI_MODEL=llama3.2
+  ```
+
+---
+
+## System Prompt & Operating Modes
+
+Your agent identity lives in [`prompts/system_prompt.md`](prompts/system_prompt.md) (loaded via `AI_SYSTEM_PROMPT_FILE`). You can edit that file at any time and run `/boot` in Telegram to hot-reload it live without restarting the process.
+
+- **Private Mode** (`.ai` / `/ai` invoked by you): Receives `personal` + `global` memories and workspace/web tools (`is_private_owner=True`).
+- **Group Mode** (`/auto group on`): Operates as an **Active Participant** with strict isolation (`is_private_owner=False`), retrieving only that group's memory and shared `global` knowledge.
+
+---
+
+## The `/boot` Sequence
+
+Running `/boot` (owner-only) executes a live 4-stage edit sequence (`12%` → `58%` → `91%` → final) that:
+1. Reloads `.env` and `prompts/system_prompt.md`
+2. Updates `AIService`, `AutonomyController`, `MemoryManager`, and `DecisionEngine`
+3. Verifies SQLite connectivity (`userbot.db` and `memory.db`), prompt file readability, plugin load health, and live AI API reachability (`AIService.health_check()`)
+4. Replaces the message with **only** the Braille emblem (diagnostics are logged to the terminal):
+   - **White (` ```text ` block)** when **all** real checks pass
+   - **Red (` ```diff ` `-`-prefixed block)** if **any** check fails in reality (bad/missing API key, unreachable model, missing prompt file, `.env` `ConfigError`, DB failure, or failed plugin)
+
+---
+
+## Complete Command Reference
+
+Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or `/ping`).
+
+### Autonomy & Boot (Owner-Locked)
+
+| Command | Description |
+|---|---|
+| `/boot` | Hot-reload `.env` & prompt, run live reality checks, and show white/red Braille status emblem |
+| `/auto on` | Enable global autonomous participation (`Active Participant`) |
+| `/auto off` | **Immediately** stop autonomy, cancel pending group tasks, and block in-flight sends |
+| `/auto pause <duration>` | Pause autonomous activity (supports `s`, `m`, `h`, `d`, e.g. `/auto pause 30m`) |
+| `/auto resume` | Clear pause and resume autonomous operation |
+| `/auto status` | Display global state, pause status, quiet hours, rate limits, active groups, and AI model |
+| `/auto think` | Explain the agent's latest group evaluation (`DecisionTrace`: score, style, tools, reasoning) |
+| `/auto groups` | List all configured groups, `ON/OFF`, mute status, and hourly reply counts |
+| `/auto group on \| off \| status` | Enable, disable, or inspect autonomy in the current group |
+| `/auto group mute \| unmute` | Temporarily mute or unmute autonomous replies in the current group |
+| `/auto limit <N>` | Set default max autonomous replies per hour per group (`1`–`100`) |
+| `/auto quiet <HH:MM> <HH:MM>` | Set 24-hour quiet window (supports overnight wrap-around like `23:00 08:00`) |
+| `/auto quiet off` | Disable quiet hours |
+| `/auto memory status` | Show memory counts (`personal`, `group`, `global`) and DB path |
+| `/auto memory search <query>` | Search memories (includes `personal` only when run in private chat) |
+| `/auto memory forget <query>` | Delete matching memories from SQLite |
+| `/auto reset` | Prompt confirmation; run `/auto reset confirm` to reset group/autonomy settings |
+| `/auto help` | Show `/boot` and `/auto` command summary |
+
+### Core & AFK
+
+| Command | Description |
+|---|---|
+| `.ping` | Measure Telegram edit latency in milliseconds |
+| `.alive` | Show uptime, Python/Telethon versions, plugin/command counts, AFK state, active rules, and AI config |
+| `.help [command]` | List all commands grouped by category or inspect one command (alias: `.h`) |
+| `.id` | Show current chat ID, your user ID, and replied message/sender IDs |
+| `.afk [reason]` | Enable AFK mode; auto-replies once per cooldown to incoming DMs and mentions |
+| `.unafk` | Disable AFK mode and report elapsed away time (also auto-clears on non-command outgoing messages if `AFK_AUTO_CLEAR=true`) |
+
+### Forwarding, Archiving & Keyword Monitoring
+
+| Command | Description |
+|---|---|
+| `.fwd add <source> <target> [filter]` | Add forwarding rule (`here`, `me`, chat ID, or `@username`; prefix filter with `re:` for regex; alias: `.forward`) |
+| `.fwd list \| toggle <id> \| remove <id>` | List, pause/resume, or delete forwarding rules |
+| `.archive add [here\|source] [me\|local\|target]` | Auto-archive messages to Saved Messages, another chat, or local SQLite only |
+| `.archive list \| toggle <id> \| remove <id>` | Inspect or manage archive rules |
+| `.archive search <query>` | Search locally archived messages in `data/userbot.db` |
+| `.watch add <pattern> [--here \| --chat <c>] [--regex]` | Alert on matching incoming messages to `ALERT_TARGET` with jump links |
+| `.watch list \| toggle <id> \| remove <id>` | Inspect or manage keyword watch rules |
+
+### On-Demand AI & DM Auto-Reply
+
+| Command | Description |
+|---|---|
+| `.ai <prompt>` | Run Private Mode assistant (`AgentCore.run_owner_assistant`); supports replying to text, photos, PDFs, or voice notes |
+| `.sum [count=30] [--me]` | Summarize up to 200 recent chat messages (`--me` deletes command and sends privately to Saved Messages; alias: `.summarize`) |
+| `.draft [instruction] [--me]` | Draft a suggested reply from the last 15 messages (and replied message) |
+| `.autoreply status` | Show configured per-chat and DM auto-reply rules |
+| `.autoreply on \| off [chat]` | Toggle simple conversational auto-reply in current or specified chat |
+| `.autoreply dm on \| off` | Toggle conversational auto-reply across private DMs (ignores bots/service accounts, enforces `AI_AUTOREPLY_COOLDOWN`) |
+| `.autoreply [dm] prompt <text\|clear>` | Customize or clear the system prompt for a chat or DM auto-reply scope |
+| `.autoreply [dm] clear` | Reset auto-reply rule and in-memory history |
+
+---
+
+## Layered Memory & Privacy Boundaries
+
+All persistent memories live in `data/memory.db` (`MemoryDatabase`) with strict boundary enforcement in Python (`MemoryRetriever`):
+
+| Scope | Stored Data | Visibility |
+|---|---|---|
+| `personal` | Owner preferences, private notes, personal context | **Private Owner Mode only** — strictly excluded from all group queries |
+| `group` | Context specific to one `chat_id` | Only that specific group (`chat_id`) |
+| `global` | Public technical/general knowledge shared across chats | Accessible across monitored groups and private mode |
+
+- Every memory stores `source_chat_id`, `source_title`, `topic`, `confidence` (`0.0`–`1.0`), `provenance`, timestamps, and optional dense embeddings.
+- Search ranks candidates using cosine similarity (when Gemini embeddings exist) combined with lexical token overlap and confidence weighting.
+
+---
+
+## Tool Registry, Permissions & Security
+
+All AI tool calls pass through `ToolRegistry` (`src/telebot/agent/tool_registry.py`):
+
+- **Permission Tiers** (`src/telebot/agent/permissions.py`):
+  - **Level 1 (`AUTOMATIC`)**: `memory_search`, `web_search`, `webpage_reader`, `workspace_file_reader`
+  - **Level 2 (`RESTRICTED`)**: `memory_save`, `note_writer`
+  - **Level 3 (`APPROVAL_REQUIRED`)**: Reserved for dangerous/external operations; blocked unless explicitly included in `approved_tools` (never granted in autonomous mode)
+- **Built-in Guards**:
+  - `validate_workspace_path()` prevents directory traversal (`..`) and blocks `.env`, `.env.*` (except `.env.example`), `.git`, `*.session`, `*.session-journal`, `*.db`, and `*.sqlite*`.
+  - `webpage_reader` blocks non-HTTP(S) schemes and rejects `localhost`, `.local`, `.internal`, loopback, link-local, and private IP ranges (SSRF protection).
+  - `memory_save` rejects `scope="personal"` whenever `is_private_owner=False`.
+  - Every tool executes under `asyncio.wait_for(..., timeout=...)` and truncates output to `max_output_chars`.
+  - `/boot` and `/auto` enforce `owner_only=True` (`event.out == True` and `sender_id == ctx.owner_id`).
+
+---
+
+## Writing Custom Plugins
+
+Drop any `.py` file (not starting with `_`) into `src/telebot/plugins/` exposing `setup(ctx: BotContext) -> None`:
+
+```python
+from telebot.commands import BotContext
+from telebot.utils.telegram import edit_or_reply
+
+
+def setup(ctx: BotContext) -> None:
+    @ctx.command(
+        "hello",
+        category="Custom",
+        description="Greet someone.",
+        usage=".hello [name]",
+    )
+    async def cmd_hello(ctx: BotContext, event, args: str) -> None:
+        await edit_or_reply(event, f"Hello, {args or 'world'}!")
+```
+
+`plugins_loader.py` discovers it automatically on startup and isolates load errors if a plugin raises during `setup(ctx)`.
+
+---
+
+## Testing & Verification
+
+Run the full automated unit and integration suite (using mocked Telethon clients/events and `httpx.MockTransport`):
+
+```powershell
+.venv\Scripts\python.exe -m pytest -v
+```
+
+Test coverage spans:
+- Configuration & `.env`/prompt loading (`tests/test_config.py`)
+- SQLite storage & memory boundary isolation (`tests/test_storage.py`, `tests/test_agent_autonomy.py`)
+- Command parsing, dual prefixes, `owner_only` enforcement, and error isolation (`tests/test_commands.py`)
+- Dynamic plugin discovery & error isolation (`tests/test_plugins_loader.py`)
+- Gemini/OpenAI/Ollama adapters, multimodal `inlineData`, embeddings, and `health_check()` (`tests/test_ai_service.py`, `tests/test_agent_autonomy.py`)
+- `/boot` 4-stage sequence + white/red Braille status cards, `/auto` controls, quiet hours, `/auto off` immediate cancellation, tool permissions, and workspace/SSRF guards (`tests/test_agent_autonomy.py`)
+- Core, AFK, forwarding, archiving, keyword watch, and AI assistant plugins (`tests/test_plugins.py`, `tests/test_utils.py`)
+
+---
+
+## Operational Safety Notes
+
+- Telegram strictly limits automated messaging on user accounts. Keep per-group limits (`AUTO_DEFAULT_HOURLY_LIMIT`), cooldowns (`AUTO_GROUP_COOLDOWN_SECONDS`, `AI_AUTOREPLY_COOLDOWN`, `AFK_COOLDOWN_SECONDS`), and explicit per-group opt-in (`/auto group on`) enabled.
+- Never commit `.env` or `data/*.session` files to version control; both are excluded in `.gitignore`.
