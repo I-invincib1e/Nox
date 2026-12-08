@@ -277,6 +277,10 @@ def setup(ctx: BotContext) -> None:
         if getattr(event, "is_channel", False) and not getattr(event, "is_group", False):
             return
 
+        # Group participation uses the guarded autonomous pipeline only.
+        if getattr(event, "is_group", False):
+            return
+
         chat_rule = ctx.storage.get_autoreply_rule(f"chat:{event.chat_id}")
         active_rule = chat_rule if (chat_rule and chat_rule.enabled) else None
         if active_rule is None and getattr(event, "is_private", False):

@@ -216,6 +216,8 @@ def setup(ctx: BotContext) -> None:
                 f"- **Quiet Hours:** `{quiet}` (now quiet: `{ctrl.is_quiet_now()}`)",
                 f"- **Rate Limits:** `{st.default_hourly_limit}`/hr per group | `{st.global_hourly_limit}`/hr global",
                 f"- **Active Groups:** `{len(enabled_groups)}`",
+                f"- **Reactions:** `{'ON' if ctx.settings.auto_reactions_enabled else 'OFF'}`",
+                f"- **Authorized participant pairs:** `{len(ctx.settings.auto_ai_authorized_participants)}`",
                 f"- **AI Provider:** `{ctx.settings.ai_provider}` (`{ctx.settings.ai_model}`)",
             ]
             await edit_or_reply(event, "\n".join(lines))
@@ -227,10 +229,11 @@ def setup(ctx: BotContext) -> None:
                 await edit_or_reply(event, "No group decision has been evaluated yet.")
                 return
             tools_str = ", ".join(trace.tools_used) if trace.tools_used else "none"
+            decision = "REACT" if trace.action == "REACT" else ("RESPOND" if trace.should_respond else "STAY SILENT")
             lines = [
-                "**Latest Decision Trace**",
+                "**NØX // INSTINCT — Latest Decision**",
                 f"- **Group:** {trace.chat_title} (`{trace.chat_id}`)",
-                f"- **Decision:** `{'RESPOND' if trace.should_respond else 'STAY SILENT'}` (score `{trace.relevance_score:.2f}`)",
+                f"- **Decision:** `{decision}` (score `{trace.relevance_score:.2f}`)",
                 f"- **Style:** `{trace.style}` | **Memories used:** `{trace.memories_used}` | **Tools:** `{tools_str}`",
                 f"- **Reasoning:** {trace.reason}",
             ]
@@ -265,6 +268,9 @@ def setup(ctx: BotContext) -> None:
             chat = await event.get_chat()
             title = format_display_name(chat, fallback=str(event.chat_id))
             if action == "on":
+                if not any(chat_id == event.chat_id for chat_id, _ in ctx.settings.auto_ai_authorized_participants):
+                    await edit_or_reply(event, "NØX // No authorized participants configured for this group. See docs/INSTINCT.md.")
+                    return
                 g = ctrl.set_group_enabled(event.chat_id, title, True)
                 await edit_or_reply(event, f"Autonomous mode **ON** for **{g.title}**.")
                 return
@@ -330,6 +336,9 @@ def setup(ctx: BotContext) -> None:
             return
 
         if sub == "memory":
+            if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
+                await edit_or_reply(event, "NØX // Memory controls are restricted to operator control chats.")
+                return
             mem_sub = tokens[1].lower() if len(tokens) >= 2 else "status"
             if mem_sub == "status":
                 counts = agent.memory.stats()

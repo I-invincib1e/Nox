@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any
 
-from telethon.errors import FloodWaitError
+from telethon.errors import FloodWaitError, RPCError
+from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.types import ReactionEmoji
+
+from telebot.agent.actions import Action, ALLOWED_REACTIONS
 
 from telebot.agent.controller import AutonomyController, DecisionTrace
 from telebot.agent.decision_engine import DecisionEngine
@@ -133,10 +138,16 @@ class AgentCore:
         self._group_queues: dict[int, asyncio.Queue[Any]] = {}
         self._group_workers: dict[int, asyncio.Task[None]] = {}
         self._booted_once = False
+        self._action_lock = asyncio.Lock()
+        self._flood_until = 0.0
+        self._reacted_messages: dict[int, deque[int]] = defaultdict(lambda: deque(maxlen=100))
 
     async def boot(self, new_settings: Settings | None = None, *, check_ai: bool = True) -> BootSummary:
         """Initialize or hot-reload configuration, prompt, AI provider, controller, and memory."""
         if new_settings is not None:
+            if new_settings.auto_ai_authorized_participants != self.settings.auto_ai_authorized_participants:
+                self.stop_autonomous_immediately()
+                self._buffers.clear()
             self.settings = new_settings
             self.ai.update_settings(new_settings)
             self.controller.update_settings(new_settings)
@@ -264,11 +275,18 @@ class AgentCore:
         )
         return reply
 
+    def _authorized_group_event(self, event: Any) -> bool:
+        """Check explicit per-chat participant allowlist before data ingestion."""
+        return (
+            not getattr(event, "out", False)
+            and getattr(event, "is_group", False)
+            and (getattr(event, "chat_id", None), getattr(event, "sender_id", None))
+                in self.settings.auto_ai_authorized_participants
+        )
+
     def enqueue_group_event(self, event: Any) -> None:
         """Non-blocking ingestion: check quick pre-filters and route to per-group queue."""
-        if getattr(event, "out", False):
-            return
-        if not getattr(event, "is_group", False):
+        if not self._authorized_group_event(event):
             return
         if getattr(event, "sender_id", None) == 777000:
             return
@@ -317,6 +335,8 @@ class AgentCore:
 
     async def process_group_event(self, event: Any) -> bool:
         """Execute full Section 12 pipeline for one group message; returns True if reply sent."""
+        if not self._authorized_group_event(event):
+            return False
         epoch = self.controller.epoch
         chat_id = event.chat_id
         eligibility = self.controller.check_group_eligibility(chat_id, expected_epoch=epoch)
@@ -373,6 +393,8 @@ class AgentCore:
             has_attachments=bool(attachments),
         )
         self.controller.record_decision(trace)
+        if eval_result.action is Action.REACT:
+            return await self._react_to_event(event, eval_result.reaction, epoch)
         if not eval_result.should_respond:
             return False
 
@@ -426,6 +448,7 @@ class AgentCore:
                 memories_used=trace.memories_used,
                 tools_used=tuple(used_tools),
                 timestamp=trace.timestamp,
+                action=Action.REPLY.value,
             )
         )
 
@@ -438,8 +461,19 @@ class AgentCore:
             logger.info("Blocked autonomous send in %s because autonomy was stopped.", chat_id)
             return False
 
-        await self._send_respecting_flood(event, reply)
-        self.controller.record_sent_reply(chat_id, reply)
+        async with self._action_lock:
+            if not self._can_send(event, epoch):
+                return False
+            # A single bounded group reply avoids multipart spam.
+            try:
+                await event.reply(split_message(reply)[0])
+            except FloodWaitError as exc:
+                self._flood_until = time.monotonic() + max(1, int(exc.seconds))
+                return False
+            except RPCError:
+                logger.warning("Autonomous reply rejected by Telegram.")
+                return False
+            self.controller.record_sent_reply(chat_id, reply)
         self._buffers[chat_id].append(f"Me (AI): {reply}")
         self.memory.record_turn(
             chat_id=chat_id,
@@ -451,14 +485,32 @@ class AgentCore:
         )
         return True
 
-    @staticmethod
-    async def _send_respecting_flood(event: Any, text: str) -> None:
-        chunks = split_message(text)
-        try:
-            await event.reply(chunks[0])
-            for extra in chunks[1:]:
-                await event.respond(extra)
-        except FloodWaitError as exc:
-            wait_s = min(int(getattr(exc, "seconds", 5)) + 1, 120)
-            logger.warning("Telegram FloodWait for %ss; sleeping.", wait_s)
-            await asyncio.sleep(wait_s)
+    def _can_send(self, event: Any, epoch: int) -> bool:
+        return (
+            self._authorized_group_event(event)
+            and time.monotonic() >= self._flood_until
+            and self.controller.check_group_eligibility(event.chat_id, expected_epoch=epoch).allowed
+        )
+
+    async def _react_to_event(self, event: Any, emoji: str | None, epoch: int) -> bool:
+        if not self.settings.auto_reactions_enabled or emoji not in ALLOWED_REACTIONS:
+            return False
+        async with self._action_lock:
+            if not self._can_send(event, epoch) or event.id in self._reacted_messages[event.chat_id]:
+                return False
+            try:
+                peer = await event.get_input_chat()
+                if not self._can_send(event, epoch) or not self.settings.auto_reactions_enabled:
+                    return False
+                await self.client(SendReactionRequest(
+                    peer=peer, msg_id=event.id, reaction=[ReactionEmoji(emoticon=emoji)]
+                ))
+            except FloodWaitError as exc:
+                self._flood_until = time.monotonic() + max(1, int(exc.seconds))
+                return False
+            except RPCError:
+                logger.info("Reaction unavailable or rejected by Telegram; no retry.")
+                return False
+            self._reacted_messages[event.chat_id].append(event.id)
+            self.controller.record_sent_reaction(event.chat_id)
+            return True

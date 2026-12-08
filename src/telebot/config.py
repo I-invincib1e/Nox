@@ -89,6 +89,22 @@ def _parse_int_tuple(raw: str | None, name: str) -> tuple[int, ...]:
     return tuple(values)
 
 
+def _parse_participant_pairs(raw: str | None) -> frozenset[tuple[int, int]]:
+    """Parse chat_id:user_id pairs; no wildcard or cross-chat authorization."""
+    pairs: set[tuple[int, int]] = set()
+    for item in (raw or "").split(","):
+        if not item.strip():
+            continue
+        try:
+            chat, user = (int(value.strip()) for value in item.split(":"))
+            if chat >= 0 or user <= 0:
+                raise ValueError
+        except ValueError as exc:
+            raise ConfigError("AUTO_AI_AUTHORIZED_PARTICIPANTS expects negative chat ID:positive user ID pairs.") from exc
+        pairs.add((chat, user))
+    return frozenset(pairs)
+
+
 def _parse_prefixes(raw: str | None, primary: str) -> tuple[str, ...]:
     if not raw or not raw.strip():
         return (primary,) if primary == "/" else (primary, "/")
@@ -155,6 +171,8 @@ class Settings:
     auto_default_hourly_limit: int = 5
     auto_global_hourly_limit: int = 20
     auto_group_cooldown_seconds: int = 15
+    auto_reactions_enabled: bool = False
+    auto_ai_authorized_participants: frozenset[tuple[int, int]] = frozenset()
 
     @property
     def session_path(self) -> Path:
@@ -263,6 +281,12 @@ class Settings:
             ),
             auto_global_hourly_limit=_parse_int(
                 merged.get("AUTO_GLOBAL_HOURLY_LIMIT"), 20, "AUTO_GLOBAL_HOURLY_LIMIT", min_value=1
+            ),
+            auto_reactions_enabled=_parse_bool(
+                merged.get("AUTO_REACTIONS_ENABLED"), False, "AUTO_REACTIONS_ENABLED"
+            ),
+            auto_ai_authorized_participants=_parse_participant_pairs(
+                merged.get("AUTO_AI_AUTHORIZED_PARTICIPANTS")
             ),
             auto_group_cooldown_seconds=_parse_int(
                 merged.get("AUTO_GROUP_COOLDOWN_SECONDS"),

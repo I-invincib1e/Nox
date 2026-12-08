@@ -281,7 +281,9 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path) -> None
         f"AI_SYSTEM_PROMPT_FILE={prompt_file}\n"
         f"DATABASE_PATH={tmp_path / 'bot.db'}\n"
         f"MEMORY_DATABASE_PATH={tmp_path / 'memory.db'}\n"
-        f"AGENT_WORKSPACE_DIR={tmp_path}\n",
+        f"AGENT_WORKSPACE_DIR={tmp_path}\n"
+        "AUTO_AI_AUTHORIZED_PARTICIPANTS=-500:200\n"
+        "AUTO_REACTIONS_ENABLED=true\n",
         encoding="utf-8",
     )
 
@@ -393,6 +395,8 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path) -> None
             sender=bob,
             chat=group,
         )
+        unauthorized = FakeMsg(id=99, chat_id=-500, sender_id=201, raw_text="Do not ingest", is_group=True)
+        assert await agent.process_group_event(unauthorized) is False
         sent = await agent.process_group_event(q_msg)
         assert sent is True
         assert "Telethon and asyncio queues" in q_msg.replied[0]

@@ -57,6 +57,7 @@ class DecisionTrace:
     memories_used: int
     tools_used: tuple[str, ...]
     timestamp: str
+    action: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,10 +254,15 @@ class AutonomyController:
 
     def record_sent_reply(self, chat_id: int, text: str, *, now_mono: float | None = None) -> None:
         mono = time.monotonic() if now_mono is None else now_mono
+        self.record_sent_reaction(chat_id, now_mono=mono)
+        self._recent_reply_hashes[chat_id].append(_normalize_for_dedup(text))
+
+    def record_sent_reaction(self, chat_id: int, *, now_mono: float | None = None) -> None:
+        """Count reactions against the same shared activity budget as replies."""
+        mono = time.monotonic() if now_mono is None else now_mono
         self._group_reply_times[chat_id].append(mono)
         self._global_reply_times.append(mono)
         self._last_group_reply_mono[chat_id] = mono
-        self._recent_reply_hashes[chat_id].append(_normalize_for_dedup(text))
 
     def group_replies_this_hour(self, chat_id: int, *, now_mono: float | None = None) -> int:
         mono = time.monotonic() if now_mono is None else now_mono
