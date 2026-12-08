@@ -63,6 +63,11 @@ def setup(ctx: BotContext) -> None:
         usage=f"{prefix}ai <prompt>",
     )
     async def cmd_ai(ctx: BotContext, event, args: str) -> None:
+        # The owner assistant can retrieve personal memory and workspace files.
+        # Never return that context to a group or an unrelated DM.
+        if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
+            await edit_or_reply(event, "NØX // Private assistant available only in Saved Messages or an operator DM.")
+            return
         prompt = args.strip()
         replied = await event.get_reply_message() if getattr(event, "is_reply", False) else None
         replied_text = (getattr(replied, "raw_text", None) or "").strip() if replied else ""

@@ -109,15 +109,38 @@ class CommandRegistry:
         strict_owner_only: bool = False,
         authenticated_owner_id: int | None = None,
     ) -> bool:
-        """Allow self-sent outgoing messages and optional configured OWNER_IDS."""
+        """Authenticate the running account or a configured operator in a direct DM.
+
+        owner_only is retained for plugin compatibility. Both trusted identities
+        may administer NØX; no incoming group message can execute a command.
+        """
+        if authenticated_owner_id is None:
+            return False
         sender_id = getattr(event, "sender_id", None)
         if getattr(event, "out", False):
-            if strict_owner_only and authenticated_owner_id is not None and sender_id is not None:
-                return sender_id == authenticated_owner_id
-            return True
-        if strict_owner_only:
+            return sender_id == authenticated_owner_id
+        return (
+            sender_id is not None
+            and sender_id in owner_ids
+            and getattr(event, "is_private", False) is True
+            and not getattr(event, "is_group", False)
+            and not getattr(event, "is_channel", False)
+            and getattr(event, "chat_id", None) == sender_id
+        )
+
+    @staticmethod
+    def is_private_control_chat(
+        event: Any, owner_ids: tuple[int, ...], authenticated_owner_id: int | None
+    ) -> bool:
+        """Restrict confidential output to Saved Messages or an operator DM."""
+        if not CommandRegistry.is_authorized(
+            event, owner_ids, authenticated_owner_id=authenticated_owner_id
+        ):
             return False
-        return bool(owner_ids and sender_id in owner_ids)
+        if not getattr(event, "is_private", False) or getattr(event, "is_group", False) or getattr(event, "is_channel", False):
+            return False
+        chat_id = getattr(event, "chat_id", None)
+        return chat_id == authenticated_owner_id or chat_id in owner_ids
 
     async def dispatch(self, ctx: BotContext, event: Any) -> bool:
         """Dispatch an incoming/outgoing message event if it matches an authorized command."""

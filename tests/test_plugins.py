@@ -154,7 +154,7 @@ def _build_env(tmp_path: Path, ai_reply: str = "Mock AI reply"):
     )
     ai = AIService(settings, transport=transport)
     registry = CommandRegistry()
-    ctx = BotContext(client=client, settings=settings, storage=storage, registry=registry, ai=ai)
+    ctx = BotContext(client=client, settings=settings, storage=storage, registry=registry, ai=ai, owner_id=me.id)
 
     async def _dispatcher(event) -> None:
         await registry.dispatch(ctx, event)
@@ -345,11 +345,12 @@ async def test_ai_commands_and_autoreply(tmp_path: Path) -> None:
         replied = FakeMessage(id=20, chat_id=200, sender_id=200, raw_text="Can we meet at 5?", sender=alice)
         ai_ev = FakeMessage(
             id=21,
-            chat_id=200,
+            chat_id=100,
             sender_id=100,
             raw_text=".ai translate to Spanish",
             out=True,
-            chat=alice,
+            is_private=True,
+            chat=me,
             is_reply=True,
             reply_msg=replied,
         )

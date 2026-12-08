@@ -45,7 +45,7 @@ async def test_parse_and_dispatch(tmp_path) -> None:
     unauth_event = SimpleNamespace(out=False, sender_id=123, raw_text=".sum 5")
     assert await ctx.registry.dispatch(ctx, unauth_event) is False
 
-    owner_event = SimpleNamespace(out=False, sender_id=999, raw_text=".summarize 15")
+    owner_event = SimpleNamespace(out=False, sender_id=999, chat_id=999, is_private=True, raw_text=".summarize 15")
     assert await ctx.registry.dispatch(ctx, owner_event) is True
     assert calls == ["15"]
 
@@ -64,7 +64,7 @@ async def test_failing_command_replies_without_crashing(tmp_path) -> None:
         edited.append(text)
 
     ctx.registry.register(CommandSpec(name="boom", handler=boom))
-    event = SimpleNamespace(out=True, sender_id=1, raw_text=".boom", edit=fake_edit)
+    event = SimpleNamespace(out=True, sender_id=100, raw_text=".boom", edit=fake_edit)
 
     handled = await ctx.registry.dispatch(ctx, event)
     assert handled is True
@@ -97,14 +97,27 @@ async def test_multi_prefix_and_strict_owner_only(tmp_path) -> None:
     assert ctx.registry.parse("/boot", ctx.settings.command_prefixes) is not None
     assert ctx.registry.parse(".boot", ctx.settings.command_prefixes) is not None
 
-    # Even user in OWNER_IDS cannot execute owner_only=True commands
-    other_owner_ev = SimpleNamespace(out=False, sender_id=999, raw_text="/boot")
-    assert await ctx.registry.dispatch(ctx, other_owner_ev) is False
+    # Trusted operators can administer from their direct DM, never from a group.
+    group_ev = SimpleNamespace(out=False, sender_id=999, chat_id=-42, is_group=True, raw_text="/boot")
+    assert await ctx.registry.dispatch(ctx, group_ev) is False
+    other_owner_ev = SimpleNamespace(out=False, sender_id=999, chat_id=999, is_private=True, raw_text="/boot")
+    assert await ctx.registry.dispatch(ctx, other_owner_ev) is True
+    spoof_ev = SimpleNamespace(out=True, sender_id=123, raw_text="/boot")
+    assert await ctx.registry.dispatch(ctx, spoof_ev) is False
 
     self_ev = SimpleNamespace(out=True, sender_id=100, raw_text="/boot")
     assert await ctx.registry.dispatch(ctx, self_ev) is True
-    assert hits == ["boot"]
+    assert hits == ["boot", "boot"]
 
     await ctx.ai.close()
     ctx.storage.close()
 
+
+def test_private_control_boundary() -> None:
+    check = CommandRegistry.is_private_control_chat
+    assert check(SimpleNamespace(out=True, sender_id=100, chat_id=100, is_private=True), (999,), 100)
+    assert check(SimpleNamespace(out=False, sender_id=999, chat_id=999, is_private=True), (999,), 100)
+    assert not check(SimpleNamespace(out=True, sender_id=100, chat_id=200, is_private=True), (999,), 100)
+    assert not check(SimpleNamespace(out=True, sender_id=100, chat_id=-42, is_group=True), (999,), 100)
+    assert not check(SimpleNamespace(out=False, sender_id=200, chat_id=200, is_private=True), (999,), 100)
+    assert not CommandRegistry.is_authorized(SimpleNamespace(out=True, sender_id=100), (), authenticated_owner_id=None)
