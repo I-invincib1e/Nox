@@ -422,7 +422,7 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         storage.close()
 
 
-async def test_boot_turns_red_when_real_check_fails(tmp_path: Path, monkeypatch) -> None:
+async def test_boot_reports_degraded_when_real_check_fails(tmp_path: Path, monkeypatch) -> None:
     async def mock_terminal(ctx, event, frames):
         for frame in frames:
             await event.edit(frame)
@@ -472,20 +472,8 @@ async def test_boot_turns_red_when_real_check_fails(tmp_path: Path, monkeypatch)
     try:
         boot_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me)
         await client.emit(boot_ev)
-        expected_red = (
-            "```diff\n"
-            "- ⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠛⠛⠛⠻⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿\n"
-            "- ⣿⣿⣿⣿⣿⠟⠋⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠿⣿⣿⣿⣿⣿⣿⣿⣿\n"
-            "- ⣿⣿⡿⠋⠀⠀⢀⡐⠃⠀⠀⢀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠻⢿⣿⣿⣿⣿\n"
-            "- ⣿⠏⠀⠀⠂⢀⢰⡄⠀⠀⠀⠈⠀⠁⠀⠀⠀⠀⠐⡠⣤⠀⠀⠀⠉⠻⣿⣿\n"
-            "- ⠏⠀⠀⢠⣼⢸⣽⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⣧⠳⠢⢄⠀⠀⠀⠀⠙\n"
-            "- ⡀⠀⠀⠀⡨⣠⡫⢺⣄⠀⠀⠀⠀⠀⠀⠀⠀⠠⡱⡂⠆⡃⠄⠀⠀⠀⠂⢀\n"
-            "- ⣿⢦⣀⠈⠠⢈⠶⢦⡿⣷⣀⠀⠀⠀⠀⢀⠄⡟⠵⢑⠈⠐⠀⠀⠀⢀⣴⣿\n"
-            "- ⣿⣿⣿⣳⣄⡀⠀⠐⠈⠀⠍⠨⠌⠉⠁⠐⠂⠈⠁⢀⣀⣤⣴⣾⣿⣿⣿⣿\n"
-            "- ⣿⣿⣿⣿⣿⣿⣷⣶⣦⣤⣤⣬⣤⣤⣤⣤⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿\n"
-            "```"
-        )
-        assert boot_ev.edited[-1] == expected_red
+        assert "AI: FAILED" in boot_ev.edited[2]
+        assert "NØX // DEGRADED" in boot_ev.edited[-1]
     finally:
         await agent.shutdown()
         await ai.close()
