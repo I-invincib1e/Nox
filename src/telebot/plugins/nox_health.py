@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 
 from telebot.commands import BotContext
 from telebot.utils.telegram import edit_or_reply
+from telebot.utils.animation import radar_frames
+from telebot.utils.telegram_animation import play_terminal
 
 
 def setup(ctx: BotContext) -> None:
@@ -47,4 +49,8 @@ def setup(ctx: BotContext) -> None:
         lines = ["NØX // VITAL SIGNS", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"]
         lines.extend(f"{label:<17} : {value}" for label, value in rows)
         lines.extend(["━━━━━━━━━━━━━━━━━━━━━━━━━━━━", "Telemetry only. No synthetic metrics."])
-        await edit_or_reply(event, "\x60\x60\x60text\n" + "\n".join(lines) + "\n\x60\x60\x60")
+        final = "\n".join(lines)
+        if args.strip().lower() == "static":
+            await edit_or_reply(event, "```text\n" + final + "\n```")
+        else:
+            await play_terminal(ctx, event, radar_frames(final))

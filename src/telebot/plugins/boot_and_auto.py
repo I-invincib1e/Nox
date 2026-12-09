@@ -15,7 +15,7 @@ from telebot.config import ConfigError, Settings
 from telebot.utils.telegram import edit_or_reply, format_display_name
 
 logger = logging.getLogger(__name__)
-_BOOT_FRAME_DELAY = 0.45
+_BOOT_FRAME_DELAY = 2.0
 
 _BOOT_BRAILLE_ART = (
     "⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠛⠛⠛⠻⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
@@ -92,7 +92,7 @@ def setup(ctx: BotContext) -> None:
         if getattr(event, "out", False):
             await edit_or_reply(
                 event,
-                "⚡ **INITIALIZING TELEBOT NEURAL CORE...**\n"
+                "⚡ **NØX // NEURAL AWAKENING...**\n"
                 "```text\n"
                 "[██░░░░░░░░░░░░░░░░░░]  12%\n"
                 "> Mounting SQLite cortex & session state...\n"

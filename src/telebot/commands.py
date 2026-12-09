@@ -12,6 +12,7 @@ from telebot.config import Settings
 from telebot.services.ai import AIService
 from telebot.storage import Storage
 from telebot.utils.telegram import edit_or_reply
+from telebot.utils.animation import AnimationPacer
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +185,7 @@ class BotContext:
     loaded_plugins: list[str] = field(default_factory=list)
     failed_plugins: dict[str, str] = field(default_factory=dict)
     listeners: list[tuple[Any, Any]] = field(default_factory=list)
+    animation_pacer: AnimationPacer = field(default_factory=AnimationPacer)
 
     def command(
         self,
