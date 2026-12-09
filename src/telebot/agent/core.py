@@ -280,6 +280,7 @@ class AgentCore:
         return (
             not getattr(event, "out", False)
             and getattr(event, "is_group", False)
+            and not getattr(getattr(event, "message", event), "fwd_from", None)
             and (getattr(event, "chat_id", None), getattr(event, "sender_id", None))
                 in self.settings.auto_ai_authorized_participants
         )
@@ -421,7 +422,7 @@ class AgentCore:
             chat_id=chat_id,
             chat_title=chat_title,
             is_private_owner=False,
-            max_permission_level=PermissionLevel.RESTRICTED,
+            max_permission_level=PermissionLevel.AUTOMATIC,
             workspace_root=self.settings.workspace_root,
         )
 
@@ -452,6 +453,9 @@ class AgentCore:
             )
         )
 
+        reply = split_message(reply.strip())[0]
+        if not reply:
+            return False
         if self.controller.is_duplicate_reply(chat_id, reply):
             logger.info("Skipped duplicate autonomous reply in %s.", chat_id)
             return False
@@ -466,7 +470,7 @@ class AgentCore:
                 return False
             # A single bounded group reply avoids multipart spam.
             try:
-                await event.reply(split_message(reply)[0])
+                await event.reply(reply, parse_mode=None)
             except FloodWaitError as exc:
                 self._flood_until = time.monotonic() + max(1, int(exc.seconds))
                 return False
@@ -504,7 +508,7 @@ class AgentCore:
                     return False
                 await self.client(SendReactionRequest(
                     peer=peer, msg_id=event.id, reaction=[ReactionEmoji(emoticon=emoji)]
-                ))
+                ), flood_sleep_threshold=0)
             except FloodWaitError as exc:
                 self._flood_until = time.monotonic() + max(1, int(exc.seconds))
                 return False

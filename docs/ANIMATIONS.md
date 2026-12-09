@@ -3,6 +3,6 @@
 - /health or /nox: three visual radar frames, then real diagnostic values.
 - /health static: immediate diagnostic report.
 - /matrix, /glitch, /decrypt: fictional, owner-only visual demos in control chats.
-- /boot: existing diagnostic sequence now paced at two seconds.
+- /boot: real boot checks followed by the same bounded animation engine.
 
-The new finite animation engine edits a single message, permits at most five frames, uses a shared per-client animation lock and a minimum two-second interval. A Telegram FloodWait stops the animation and prevents the next animation until the specified delay has passed. Raw edit requests disable Telethon's automatic flood sleep for those edits only. Incoming operator commands create one reply and edit that reply. A busy animation request is skipped. These are chosen pacing defaults, not official guaranteed limits. Existing boot uses its original separate edit sequence; it is not governed by the new animation lock. Live Telegram behavior remains unverified.
+The new finite animation engine edits a single message, permits at most five frames, uses a shared per-client animation lock and a minimum two-second interval. A Telegram FloodWait stops the animation and prevents the next animation until the specified delay has passed. Raw edit requests disable Telethon's automatic flood sleep for those edits only. Incoming operator commands create one reply and edit that reply. A busy animation request is skipped. These are chosen pacing defaults, not official guaranteed limits. Boot uses the same animation lock; diagnostic execution does not depend on animation availability. Initial operator replies use raw send requests with flood sleep disabled. Live Telegram behavior remains unverified.

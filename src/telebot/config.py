@@ -223,7 +223,7 @@ class Settings:
             prompt_file_raw = "prompts/system_prompt.md"
         prompt_file = Path(prompt_file_raw) if prompt_file_raw else None
         ai_system_prompt = _load_system_prompt(
-            merged.get("AI_SYSTEM_PROMPT"), prompt_file_raw, cls.ai_system_prompt
+            merged.get("AI_SYSTEM_PROMPT"), prompt_file_raw, str(cls.__dataclass_fields__["ai_system_prompt"].default)
         )
 
         return cls(

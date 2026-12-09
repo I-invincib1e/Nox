@@ -84,6 +84,8 @@ class ToolRegistry:
         if spec is None:
             raise ToolExecutionError(f"Unknown tool: {name!r}")
 
+        if not ctx.is_private_owner and spec.name in {"workspace_file_reader", "note_writer", "memory_save", "webpage_reader"}:
+            raise PermissionDeniedError("Tool is restricted to the private operator context.")
         if spec.permission_level > ctx.max_permission_level:
             if not (
                 spec.permission_level == PermissionLevel.APPROVAL_REQUIRED

@@ -106,11 +106,15 @@ class DecisionEngine:
 
         try:
             data = await self._ai.complete_json(prompt, system_prompt=_GROUP_EVAL_PROMPT)
+            if not isinstance(data, dict):
+                data = {}
             proposal = parse_action(data)
             should_respond = proposal.action is Action.REPLY
             score = float(data.get("relevance_score", 0.0))
             reason = str(data.get("reason", "Evaluated by model."))[:240]
             style = str(data.get("style", "casual"))
+            if style not in {"casual", "technical", "educational", "research", "humorous", "professional"}:
+                style = "casual"
             need_tool = data.get("need_tool") if should_respond and isinstance(data.get("need_tool"), dict) else None
         except (AIError, ValueError, TypeError) as exc:
             logger.warning("Decision engine fallback for chat %s: %s", chat_id, exc)
@@ -120,7 +124,7 @@ class DecisionEngine:
             reason = (
                 "Fallback: directly mentioned or replied to."
                 if should_respond
-                else f"Decision model unavailable ({exc})."
+                else "Decision model unavailable."
             )
             style = "casual"
             need_tool = None

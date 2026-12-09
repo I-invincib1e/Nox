@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime, timezone
 
@@ -13,9 +12,9 @@ from telebot.agent.core import AgentCore, BootSummary
 from telebot.commands import BotContext
 from telebot.config import ConfigError, Settings
 from telebot.utils.telegram import edit_or_reply, format_display_name
+from telebot.utils.telegram_animation import play_terminal
 
 logger = logging.getLogger(__name__)
-_BOOT_FRAME_DELAY = 2.0
 
 _BOOT_BRAILLE_ART = (
     "⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠛⠛⠛⠻⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿",
@@ -89,44 +88,19 @@ def setup(ctx: BotContext) -> None:
         owner_only=True,
     )
     async def cmd_boot(ctx: BotContext, event, args: str) -> None:
-        if getattr(event, "out", False):
-            await edit_or_reply(
-                event,
-                "⚡ **NØX // NEURAL AWAKENING...**\n"
-                "```text\n"
-                "[██░░░░░░░░░░░░░░░░░░]  12%\n"
-                "> Mounting SQLite cortex & session state...\n"
-                "> Parsing .env & identity directives...\n"
-                "```",
-            )
-            await asyncio.sleep(_BOOT_FRAME_DELAY)
-
+        # Perform the actual boot independently of cosmetic output.
         fresh_settings = ctx.settings
         if ctx.settings.env_file is not None:
             try:
                 fresh_settings = Settings.from_env(ctx.settings.env_file)
             except ConfigError as exc:
                 logger.warning("Boot aborted due to config error: %s", exc)
-                await edit_or_reply(event, _render_boot_art(ok=False))
+                await play_terminal(ctx, event, ("NØX // CONFIGURATION FAILED",))
                 return
 
-        ctx.settings = fresh_settings
         agent = _ensure_agent(ctx)
-
-        if getattr(event, "out", False):
-            await edit_or_reply(
-                event,
-                "⚡ **AWAKENING AUTONOMOUS SUBSYSTEMS...**\n"
-                "```text\n"
-                "[███████████░░░░░░░░░]  58%\n"
-                f"> Identity loaded : {len(fresh_settings.ai_system_prompt):,} chars\n"
-                f"> Tool registry   : {len(agent.tools.list_tools())} guarded tools\n"
-                f"> Probing {fresh_settings.ai_provider} uplink ({fresh_settings.ai_model})...\n"
-                "```",
-            )
-            await asyncio.sleep(_BOOT_FRAME_DELAY)
-
         summary = await agent.boot(fresh_settings, check_ai=True)
+        ctx.settings = fresh_settings
         extra_errors: list[str] = []
         try:
             if not ctx.storage.ping():
@@ -134,21 +108,17 @@ def setup(ctx: BotContext) -> None:
         except Exception as exc:
             extra_errors.append(f"Core storage DB error: {exc}")
 
-        if getattr(event, "out", False):
-            link_status = "VERIFIED" if summary.ai_ok else "FAILED"
-            await edit_or_reply(
-                event,
-                "⚡ **SYNCHRONIZING AUTONOMY CONTROLLER...**\n"
-                "```text\n"
-                "[██████████████████░░]  91%\n"
-                f"> AI Uplink       : {link_status}\n"
-                "> Per-group queue : ARMED\n"
-                "> Safety locks    : ACTIVE\n"
-                "```",
-            )
-            await asyncio.sleep(_BOOT_FRAME_DELAY)
-
-        await edit_or_reply(event, _format_boot_summary(summary, ctx, extra_errors=extra_errors))
+        # Render measured results, not invented progress or health checks.
+        _format_boot_summary(summary, ctx, extra_errors=extra_errors)
+        ok = summary.all_ok and not extra_errors and not ctx.failed_plugins
+        art = "\n".join(_BOOT_BRAILLE_ART)
+        frames = (
+            "NØX // NEURAL AWAKENING\n[====............]\nCONFIGURATION LOADED",
+            f"NØX // CORTEX\n[========........]\nTOOLS: {summary.tools_count}",
+            f"NØX // UPLINK\n[============....]\nAI: {'VERIFIED' if summary.ai_ok else 'FAILED'}",
+            f"{art}\nNØX // {'ONLINE' if ok else 'DEGRADED'}",
+        )
+        await play_terminal(ctx, event, frames)
 
     @ctx.command(
         "auto",

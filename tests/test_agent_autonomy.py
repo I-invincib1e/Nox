@@ -268,7 +268,12 @@ async def test_gemini_multimodal_embedding_and_health_check() -> None:
         await ai.close()
 
 
-async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path) -> None:
+async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeypatch) -> None:
+    async def mock_terminal(ctx, event, frames):
+        for frame in frames:
+            await event.edit(frame)
+        return True
+    monkeypatch.setattr("telebot.plugins.boot_and_auto.play_terminal", mock_terminal)
     prompt_file = tmp_path / "prompt.md"
     prompt_file.write_text("# Identity: Custom Agent\nBe concise.", encoding="utf-8")
     env_file = tmp_path / ".env"
@@ -356,23 +361,10 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path) -> None
         boot_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me)
         await client.emit(boot_ev)
         assert len(boot_ev.edited) == 4
-        assert "12%" in boot_ev.edited[0]
-        assert "58%" in boot_ev.edited[1]
-        assert "91%" in boot_ev.edited[2]
-        expected_white = (
-            "```text\n"
-            "⣿⣿⣿⣿⣿⣿⣿⣿⣿⠿⠿⠛⠛⠛⠻⠿⢿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿\n"
-            "⣿⣿⣿⣿⣿⠟⠋⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠿⣿⣿⣿⣿⣿⣿⣿⣿\n"
-            "⣿⣿⡿⠋⠀⠀⢀⡐⠃⠀⠀⢀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠙⠻⢿⣿⣿⣿⣿\n"
-            "⣿⠏⠀⠀⠂⢀⢰⡄⠀⠀⠀⠈⠀⠁⠀⠀⠀⠀⠐⡠⣤⠀⠀⠀⠉⠻⣿⣿\n"
-            "⠏⠀⠀⢠⣼⢸⣽⡇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⣧⠳⠢⢄⠀⠀⠀⠀⠙\n"
-            "⡀⠀⠀⠀⡨⣠⡫⢺⣄⠀⠀⠀⠀⠀⠀⠀⠀⠠⡱⡂⠆⡃⠄⠀⠀⠀⠂⢀\n"
-            "⣿⢦⣀⠈⠠⢈⠶⢦⡿⣷⣀⠀⠀⠀⠀⢀⠄⡟⠵⢑⠈⠐⠀⠀⠀⢀⣴⣿\n"
-            "⣿⣿⣿⣳⣄⡀⠀⠐⠈⠀⠍⠨⠌⠉⠁⠐⠂⠈⠁⢀⣀⣤⣴⣾⣿⣿⣿⣿\n"
-            "⣿⣿⣿⣿⣿⣿⣷⣶⣦⣤⣤⣬⣤⣤⣤⣤⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿\n"
-            "```"
-        )
-        assert boot_ev.edited[-1] == expected_white
+        assert "NEURAL AWAKENING" in boot_ev.edited[0]
+        assert "TOOLS:" in boot_ev.edited[1]
+        assert "AI: VERIFIED" in boot_ev.edited[2]
+        assert "NØX // ONLINE" in boot_ev.edited[-1]
 
         # 2. Enable autonomy in group via /auto group on
         grp_on = FakeMsg(id=2, chat_id=-500, sender_id=100, raw_text="/auto group on", out=True, is_group=True, chat=group)
@@ -430,7 +422,12 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path) -> None
         storage.close()
 
 
-async def test_boot_turns_red_when_real_check_fails(tmp_path: Path) -> None:
+async def test_boot_turns_red_when_real_check_fails(tmp_path: Path, monkeypatch) -> None:
+    async def mock_terminal(ctx, event, frames):
+        for frame in frames:
+            await event.edit(frame)
+        return True
+    monkeypatch.setattr("telebot.plugins.boot_and_auto.play_terminal", mock_terminal)
     def failing_gemini(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": {"message": "API key expired"}})
 
