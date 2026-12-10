@@ -199,7 +199,7 @@ def setup(ctx: BotContext) -> None:
                 await edit_or_reply(event, "No group decision has been evaluated yet.")
                 return
             tools_str = ", ".join(trace.tools_used) if trace.tools_used else "none"
-            decision = "REACT" if trace.action == "REACT" else ("RESPOND" if trace.should_respond else "STAY SILENT")
+            decision = {"HOLD": "HOLD", "REACT": "REACT", "REPLY": "RESPOND"}.get(trace.action, "STAY SILENT")
             lines = [
                 "**NØX // INSTINCT — Latest Decision**",
                 f"- **Group:** {trace.chat_title} (`{trace.chat_id}`)",

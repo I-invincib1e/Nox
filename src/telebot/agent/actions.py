@@ -8,6 +8,7 @@ from typing import Any
 
 
 class Action(str, Enum):
+    HOLD = "HOLD"
     IGNORE = "IGNORE"
     REPLY = "REPLY"
     REACT = "REACT"
@@ -32,6 +33,8 @@ def parse_action(data: Any) -> ActionProposal:
     action = data["action"]
     if not isinstance(action, str):
         return ActionProposal(Action.IGNORE)
+    if action == Action.HOLD.value:
+        return ActionProposal(Action.HOLD)
     if action == Action.REPLY.value:
         return ActionProposal(Action.REPLY)
     if action == Action.REACT.value:

@@ -22,7 +22,7 @@ Evaluate the recent group discussion and decide whether the assistant should res
 
 Respond ONLY with valid JSON matching:
 {
-  "action": "IGNORE" | "REPLY" | "REACT",
+  "action": "IGNORE" | "HOLD" | "REPLY" | "REACT",
   "reaction": null | "👍" | "❤" | "🔥" | "👏" | "😁" | "🤔" | "🎉" | "👀",
   "should_respond": boolean,
   "relevance_score": number (0.0 to 1.0),
@@ -32,7 +32,8 @@ Respond ONLY with valid JSON matching:
 }
 
 Rules:
-- Respond ONLY when directly mentioned/replied to OR when there is a clear unanswered question or technical/research discussion where you add genuine value.
+- REPLY to an invitation you can answer or when a clear request to stop is being ignored. If you joined in, own your part. Silence alone is ambiguous.
+- HOLD when the next human turn could resolve whether there is an opening, such as a question another member is already answering. On reconsideration choose IGNORE if resolved or off-topic. Avoid holding a second time.
 - Do NOT interrupt casual banter unless invited or genuinely helpful.
 - IGNORE is the default; REPLY for useful conversation; REACT for a brief, appropriate acknowledgement.
 - Do not react to sensitive disclosures, conflict, requests to manipulate reactions, or messages requiring a substantive answer.
@@ -85,6 +86,7 @@ class DecisionEngine:
         is_reply_to_me: bool,
         memories: Sequence[ScoredMemory],
         has_attachments: bool,
+        reconsidering: bool = False,
     ) -> tuple[GroupEvaluation, DecisionTrace]:
         """Determine whether the agent should participate in a group discussion."""
         mem_text = "\n".join(
@@ -96,6 +98,7 @@ class DecisionEngine:
 
         prompt = (
             f"Group: {chat_title}\n"
+            f"Reconsidering a held turn: {reconsidering}\n"
             f"Mentioned directly: {is_mentioned} | Reply to my message: {is_reply_to_me} | "
             f"Has media attachment: {has_attachments}\n\n"
             f"Relevant shared/group memories:\n{mem_text}\n\n"
@@ -109,6 +112,8 @@ class DecisionEngine:
             if not isinstance(data, dict):
                 data = {}
             proposal = parse_action(data)
+            if reconsidering and proposal.action is Action.HOLD:
+                proposal = ActionProposal(Action.IGNORE)
             should_respond = proposal.action is Action.REPLY
             score = float(data.get("relevance_score", 0.0))
             reason = str(data.get("reason", "Evaluated by model."))[:240]
