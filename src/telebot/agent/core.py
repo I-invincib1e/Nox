@@ -137,6 +137,7 @@ class AgentCore:
         self._buffers: dict[int, deque[str]] = defaultdict(lambda: deque(maxlen=20))
         self._group_queues: dict[int, asyncio.Queue[Any]] = {}
         self._group_workers: dict[int, asyncio.Task[None]] = {}
+        self._held_turns: dict[int, tuple[int, float]] = {}
         self._booted_once = False
         self._action_lock = asyncio.Lock()
         self._flood_until = 0.0
@@ -219,6 +220,7 @@ class AgentCore:
 
     def stop_autonomous_immediately(self) -> int:
         """Immediately halt autonomous replies, cancel pending tasks, and drain queues."""
+        self._held_turns.clear()
         cancelled = self.controller.stop_immediately()
         for q in self._group_queues.values():
             while not q.empty():
@@ -382,6 +384,7 @@ class AgentCore:
             if replied is not None and getattr(replied, "sender_id", None) == getattr(me, "id", None):
                 is_reply_to_me = True
 
+        held_epoch, expires = self._held_turns.pop(chat_id, (-1, 0.0))
         eval_result, trace = await self.decision_engine.evaluate_group_message(
             chat_id=chat_id,
             chat_title=chat_title,
@@ -392,8 +395,13 @@ class AgentCore:
             is_reply_to_me=is_reply_to_me,
             memories=memories,
             has_attachments=bool(attachments),
+            reconsidering=held_epoch == epoch and time.monotonic() < expires,
         )
         self.controller.record_decision(trace)
+        if eval_result.action is Action.HOLD:
+            if self.controller.check_group_eligibility(chat_id, expected_epoch=epoch).allowed:
+                self._held_turns[chat_id] = (epoch, time.monotonic() + 60)
+            return False
         if eval_result.action is Action.REACT:
             return await self._react_to_event(event, eval_result.reaction, epoch)
         if not eval_result.should_respond:

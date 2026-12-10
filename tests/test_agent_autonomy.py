@@ -292,12 +292,20 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         encoding="utf-8",
     )
 
+    held_checks = []
+
     def gemini_handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             return httpx.Response(200, json={"name": "models/gemini-2.5-flash"})
         body = json.loads(request.content.decode())
         gen_cfg = body.get("generationConfig", {})
         if gen_cfg.get("responseMimeType") == "application/json":
+            decision_input = str(body["contents"])
+            held_checks.append("Reconsidering a held turn: True" in decision_input)
+            if len(held_checks) <= 2:
+                return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+                    {"text": json.dumps({"action": "HOLD", "should_respond": True})}
+                ]}}]})
             return httpx.Response(
                 200,
                 json={
@@ -389,7 +397,14 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         )
         unauthorized = FakeMsg(id=99, chat_id=-500, sender_id=201, raw_text="Do not ingest", is_group=True)
         assert await agent.process_group_event(unauthorized) is False
+        for index, line in enumerate(("Give me a sec", "Still looking")):
+            waiting = FakeMsg(id=10 + index, chat_id=-500, sender_id=200, raw_text=line,
+                              is_group=True, sender=bob, chat=group)
+            assert await agent.process_group_event(waiting) is False
+            assert not waiting.replied
+            assert agent.controller.last_decision().action == ("HOLD" if index == 0 else "IGNORE")
         sent = await agent.process_group_event(q_msg)
+        assert held_checks == [False, True, False]
         assert sent is True
         assert "Telethon and asyncio queues" in q_msg.replied[0]
 
