@@ -143,17 +143,21 @@ class AgentCore:
         self._flood_until = 0.0
         self._reacted_messages: dict[int, deque[int]] = defaultdict(lambda: deque(maxlen=100))
 
+    def update_settings(self, new_settings: Settings) -> None:
+        """Apply updated Settings across AI client, controller, memory, and decision engine."""
+        self.settings = new_settings
+        self.ai.update_settings(new_settings)
+        self.controller.update_settings(new_settings)
+        self.memory.update_ai(self.ai)
+        self.decision_engine.update_ai(self.ai)
+
     async def boot(self, new_settings: Settings | None = None, *, check_ai: bool = True) -> BootSummary:
         """Initialize or hot-reload configuration, prompt, AI provider, controller, and memory."""
         if new_settings is not None:
             if new_settings.auto_ai_authorized_participants != self.settings.auto_ai_authorized_participants:
                 self.stop_autonomous_immediately()
                 self._buffers.clear()
-            self.settings = new_settings
-            self.ai.update_settings(new_settings)
-            self.controller.update_settings(new_settings)
-            self.memory.update_ai(self.ai)
-            self.decision_engine.update_ai(self.ai)
+            self.update_settings(new_settings)
 
         errors: list[str] = []
 
@@ -239,6 +243,7 @@ class AgentCore:
         prompt: str,
         replied_message: Any = None,
         current_message: Any = None,
+        model: str | None = None,
     ) -> str:
         """Execute Private Mode assistant with personal+global memory, tools, and attachments."""
         attachments = await extract_media_attachments(replied_message)
@@ -274,6 +279,7 @@ class AgentCore:
             system_prompt=private_system,
             tool_ctx=tool_ctx,
             attachments=attachments,
+            model=model,
         )
         return reply
 

@@ -4,16 +4,31 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 from dataclasses import dataclass
 from typing import Any, Sequence
 
 import httpx
 
-from telebot.config import Settings
+from telebot.config import GEMINI_CURATED_MODELS, Settings, resolve_model_name
+
+logger = logging.getLogger(__name__)
+_RETRYABLE_STATUS_CODES = frozenset({404, 429, 500, 502, 503, 504})
 
 
 class AIError(RuntimeError):
     """Raised when an AI completion request fails or cannot be parsed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retryable = retryable
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +118,47 @@ class AIService:
         except httpx.HTTPError as exc:
             return False, f"Connection failed: {exc}"
 
+    async def list_models(self) -> tuple[list[str], bool]:
+        """List available generation models from live API, falling back to curated catalog."""
+        if not self.is_configured:
+            if self._settings.ai_provider == "gemini":
+                return list(GEMINI_CURATED_MODELS), False
+            return [self._settings.ai_model], False
+
+        try:
+            if self._settings.ai_provider == "gemini":
+                resp = await self._client.get(
+                    f"{self._settings.ai_base_url}/models",
+                    headers={"x-goog-api-key": self._settings.ai_api_key},
+                    params={"pageSize": 100},
+                )
+                resp.raise_for_status()
+                models: list[str] = []
+                for entry in resp.json().get("models", []):
+                    methods = entry.get("supportedGenerationMethods", [])
+                    if "generateContent" in methods:
+                        name = str(entry.get("name", "")).removeprefix("models/")
+                        if name:
+                            models.append(name)
+                return (models or list(GEMINI_CURATED_MODELS)), bool(models)
+
+            headers = {}
+            if self._settings.ai_api_key:
+                headers["Authorization"] = f"Bearer {self._settings.ai_api_key}"
+            resp = await self._client.get(f"{self._settings.ai_base_url}/models", headers=headers)
+            resp.raise_for_status()
+            models = [
+                str(entry.get("id"))
+                for entry in resp.json().get("data", [])
+                if isinstance(entry, dict) and entry.get("id")
+            ]
+            return (models or [self._settings.ai_model]), bool(models)
+        except Exception as exc:
+            logger.debug("Falling back to curated model list: %s", exc)
+            if self._settings.ai_provider == "gemini":
+                return list(GEMINI_CURATED_MODELS), False
+            return [self._settings.ai_model], False
+
     async def complete(
         self,
         prompt: str,
@@ -113,8 +169,9 @@ class AIService:
         max_tokens: int | None = None,
         temperature: float | None = None,
         json_mode: bool = False,
+        model: str | None = None,
     ) -> str:
-        """Generate a completion from the configured provider."""
+        """Generate a completion using primary model with automatic fallback on transient errors."""
         if not self.is_configured:
             raise AIError(
                 f"AI_API_KEY is not configured for provider {self._settings.ai_provider!r}."
@@ -124,25 +181,53 @@ class AIService:
         tokens = max_tokens or self._settings.ai_max_tokens
         temp = self._settings.ai_temperature if temperature is None else temperature
 
-        if self._settings.ai_provider == "gemini":
-            return await self._complete_gemini(
-                prompt,
-                system_prompt=sys_text,
-                history=history,
-                attachments=attachments,
-                max_tokens=tokens,
-                temperature=temp,
-                json_mode=json_mode,
-            )
-        return await self._complete_openai(
-            prompt,
-            system_prompt=sys_text,
-            history=history,
-            attachments=attachments,
-            max_tokens=tokens,
-            temperature=temp,
-            json_mode=json_mode,
+        primary = (
+            resolve_model_name(model, self._settings.ai_provider)
+            if model
+            else self._settings.ai_model
         )
+        candidates = [primary]
+        if not model:
+            for fb in self._settings.ai_fallback_models:
+                if fb and fb not in candidates:
+                    candidates.append(fb)
+
+        last_err: AIError | None = None
+        for idx, candidate in enumerate(candidates):
+            try:
+                if self._settings.ai_provider == "gemini":
+                    return await self._complete_gemini(
+                        prompt,
+                        model=candidate,
+                        system_prompt=sys_text,
+                        history=history,
+                        attachments=attachments,
+                        max_tokens=tokens,
+                        temperature=temp,
+                        json_mode=json_mode,
+                    )
+                return await self._complete_openai(
+                    prompt,
+                    model=candidate,
+                    system_prompt=sys_text,
+                    history=history,
+                    attachments=attachments,
+                    max_tokens=tokens,
+                    temperature=temp,
+                    json_mode=json_mode,
+                )
+            except AIError as exc:
+                last_err = exc
+                if not exc.retryable or idx == len(candidates) - 1:
+                    raise
+                logger.warning(
+                    "Model %s failed (%s); falling back to %s.",
+                    candidate,
+                    exc,
+                    candidates[idx + 1],
+                )
+        assert last_err is not None
+        raise last_err
 
     async def complete_json(
         self,
@@ -153,6 +238,7 @@ class AIService:
         attachments: Sequence[MediaAttachment] = (),
         max_tokens: int | None = None,
         temperature: float = 0.2,
+        model: str | None = None,
     ) -> dict[str, Any]:
         """Generate and parse a JSON object response from the configured model."""
         raw = await self.complete(
@@ -163,6 +249,7 @@ class AIService:
             max_tokens=max_tokens,
             temperature=temperature,
             json_mode=True,
+            model=model,
         )
         cleaned = _strip_json_fences(raw)
         try:
@@ -173,14 +260,15 @@ class AIService:
             raise AIError("Expected JSON object from model.")
         return parsed
 
-    async def embed(self, text: str, *, model: str = "text-embedding-004") -> list[float] | None:
+    async def embed(self, text: str, *, model: str | None = None) -> list[float] | None:
         """Generate a dense embedding vector when supported, returning None on fallback."""
         cleaned = text.strip()
         if not cleaned or not self.is_configured:
             return None
+        embed_model = model or self._settings.ai_embedding_model
         try:
             if self._settings.ai_provider == "gemini":
-                url = f"{self._settings.ai_base_url}/models/{model}:embedContent"
+                url = f"{self._settings.ai_base_url}/models/{embed_model}:embedContent"
                 headers = {
                     "Content-Type": "application/json",
                     "x-goog-api-key": self._settings.ai_api_key,
@@ -197,6 +285,7 @@ class AIService:
         self,
         prompt: str,
         *,
+        model: str,
         system_prompt: str,
         history: Sequence[ChatMessage],
         attachments: Sequence[MediaAttachment],
@@ -228,7 +317,7 @@ class AIService:
 
         url = f"{self._settings.ai_base_url}/chat/completions"
         payload: dict[str, Any] = {
-            "model": self._settings.ai_model,
+            "model": model,
             "messages": messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
@@ -252,6 +341,7 @@ class AIService:
         self,
         prompt: str,
         *,
+        model: str,
         system_prompt: str,
         history: Sequence[ChatMessage],
         attachments: Sequence[MediaAttachment],
@@ -292,7 +382,7 @@ class AIService:
 
         url = (
             f"{self._settings.ai_base_url}/models/"
-            f"{self._settings.ai_model}:generateContent"
+            f"{model}:generateContent"
         )
         headers = {
             "Content-Type": "application/json",
@@ -325,12 +415,16 @@ class AIService:
             data = response.json()
         except httpx.TimeoutException as exc:
             raise AIError(
-                f"AI request timed out after {self._settings.ai_timeout_seconds:g}s."
+                f"AI request timed out after {self._settings.ai_timeout_seconds:g}s.",
+                retryable=True,
             ) from exc
         except httpx.HTTPStatusError as exc:
             detail = _extract_error_detail(exc.response)
+            code = exc.response.status_code
             raise AIError(
-                f"AI API error (HTTP {exc.response.status_code}): {detail}"
+                f"AI API error (HTTP {code}): {detail}",
+                status_code=code,
+                retryable=code in _RETRYABLE_STATUS_CODES,
             ) from exc
         except httpx.HTTPError as exc:
             raise AIError(f"AI connection error: {exc}") from exc

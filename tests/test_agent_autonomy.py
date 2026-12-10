@@ -494,3 +494,89 @@ async def test_boot_reports_degraded_when_real_check_fails(tmp_path: Path, monke
         await ai.close()
         storage.close()
 
+
+async def test_model_command_list_set_fallback_and_ai_override(tmp_path: Path) -> None:
+    prompt_file = tmp_path / "prompt.md"
+    prompt_file.write_text("# Agent", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "API_ID=123\n"
+        "API_HASH=abc\n"
+        "AI_PROVIDER=gemini\n"
+        "AI_API_KEY=gem-test-key\n"
+        "AI_MODEL=gemini-2.5-flash\n"
+        f"AI_SYSTEM_PROMPT_FILE={prompt_file}\n"
+        f"DATABASE_PATH={tmp_path / 'bot.db'}\n"
+        f"MEMORY_DATABASE_PATH={tmp_path / 'memory.db'}\n",
+        encoding="utf-8",
+    )
+
+    seen_urls: list[str] = []
+
+    def gemini_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen_urls.append(url)
+        if request.method == "GET" and "/models?" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                        {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Model override ok"}]}}]},
+        )
+
+    settings = Settings.from_env(env_file)
+    me = User(id=100, first_name="Owner", username="owner", bot=False)
+    client = FakeBotClient(me)
+    storage = Storage(settings.database_path)
+    ai = AIService(settings, transport=httpx.MockTransport(gemini_handler))
+    registry = CommandRegistry()
+    agent = AgentCore(client, settings, ai)
+    ctx = BotContext(
+        client=client,
+        settings=settings,
+        storage=storage,
+        registry=registry,
+        ai=ai,
+        owner_id=me.id,
+        agent=agent,
+    )
+
+    async def _dispatch(ev) -> None:
+        await registry.dispatch(ctx, ev)
+
+    ctx.add_listener(_dispatch, events.NewMessage())
+    load_plugins(ctx)
+
+    try:
+        list_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/model list 4", out=True, is_private=True, chat=me)
+        await client.emit(list_ev)
+        assert "gemini-4-hydrogen" in list_ev.edited[-1]
+        assert "hydrogen" in list_ev.edited[-1]
+
+        set_ev = FakeMsg(id=2, chat_id=100, sender_id=100, raw_text="/model set hydrogen", out=True, is_private=True, chat=me)
+        await client.emit(set_ev)
+        assert "gemini-4-hydrogen" in set_ev.edited[-1]
+        assert ctx.settings.ai_model == "gemini-4-hydrogen"
+        assert "AI_MODEL=gemini-4-hydrogen" in env_file.read_text(encoding="utf-8")
+
+        fb_ev = FakeMsg(id=3, chat_id=100, sender_id=100, raw_text="/model fallback pro,lite", out=True, is_private=True, chat=me)
+        await client.emit(fb_ev)
+        assert ctx.settings.ai_fallback_models == ("gemini-2.5-pro", "gemini-2.5-flash-lite")
+
+        ai_ev = FakeMsg(id=4, chat_id=100, sender_id=100, raw_text=".ai --model pro explain", out=True, is_private=True, chat=me)
+        await client.emit(ai_ev)
+        assert ai_ev.edited[-1] == "Model override ok"
+        assert any("gemini-2.5-pro:generateContent" in u for u in seen_urls)
+    finally:
+        await agent.shutdown()
+        await ai.close()
+        storage.close()
+

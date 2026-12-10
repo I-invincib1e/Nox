@@ -158,6 +158,7 @@ class DecisionEngine:
         attachments: Sequence[MediaAttachment] = (),
         initial_tool_call: dict[str, Any] | None = None,
         max_tool_steps: int = 3,
+        model: str | None = None,
     ) -> tuple[str, list[str]]:
         """Run a controlled tool-enabled generation loop capped at max_tool_steps."""
         used_tools: list[str] = []
@@ -186,6 +187,7 @@ class DecisionEngine:
                 system_prompt=augmented_system,
                 history=working_history,
                 attachments=attachments if _step == 0 else (),
+                model=model,
             )
             parsed_tool = _extract_tool_call(reply)
             if parsed_tool is None:
@@ -205,6 +207,7 @@ class DecisionEngine:
             current_prompt,
             system_prompt=system_prompt,
             history=working_history,
+            model=model,
         )
         return final_reply, used_tools
 

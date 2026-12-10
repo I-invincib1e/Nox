@@ -66,8 +66,9 @@ Telebot/
 │   ├── plugins_loader.py                # Auto-discovery of src/telebot/plugins/*.py
 │   ├── storage.py                       # SQLite persistence for core userbot rules & AFK state
 │   ├── agent/
+│   │   ├── actions.py                   # Guarded INSTINCT actions (IGNORE/HOLD/REPLY/REACT + emoji allowlist)
 │   │   ├── controller.py                # Model-independent AutonomyController, quiet hours & limits
-│   │   ├── core.py                      # AgentCore: per-group queues, multimodal extraction, pipeline
+│   │   ├── core.py                      # AgentCore: per-group queues, participant gate, one-turn HOLD
 │   │   ├── decision_engine.py           # Group relevance evaluation & bounded tool-calling loop
 │   │   ├── permissions.py               # PermissionLevel (1-3) & workspace path boundary checks
 │   │   └── tool_registry.py             # Schema validation, timeouts, permission & output caps
@@ -76,22 +77,29 @@ Telebot/
 │   │   ├── retrieval.py                 # Hybrid semantic (embeddings) + lexical search & isolation
 │   │   └── manager.py                   # MemoryManager: save, search, forget, stats, JSONL logging
 │   ├── services/
-│   │   └── ai.py                        # AIService: Gemini (text/multimodal/JSON/embed) & OpenAI/Ollama
+│   │   └── ai.py                        # AIService: Gemini (text/multimodal/JSON/embed/fallback) & OpenAI/Ollama
 │   ├── tools/
 │   │   └── builtin.py                   # Level 1/2 tools (memory, web search/reader, files, notes)
 │   ├── utils/
-│   │   └── telegram.py                  # Message splitting, safe edit/reply, entity resolution, links
+│   │   ├── animation.py                 # Finite NØX radar & terminal demo frame renderers
+│   │   ├── telegram.py                  # Message splitting, safe edit/reply, entity resolution, links
+│   │   └── telegram_animation.py        # Shared FloodWait-safe paced edit runner (max 5 frames)
 │   └── plugins/
 │       ├── core.py                      # .ping, .alive, .help, .id
 │       ├── afk.py                       # .afk, .unafk, cooldown responder & auto-clear
 │       ├── forwarding.py                # .fwd and .archive rules + loop-safe forwarding
 │       ├── monitor.py                   # .watch keyword/regex monitor + alerts
-│       ├── ai_assistant.py              # .ai, .sum/.summarize, .draft, .autoreply
-│       └── boot_and_auto.py             # /boot and /auto commands + group ingestion listener
+│       ├── ai_assistant.py              # .ai, /model, .sum/.summarize, .draft, .autoreply
+│       ├── boot_and_auto.py             # /boot and /auto commands + authorized group listener
+│       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
+│       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
+├── docs/                                # AWAKENING.md, INSTINCT.md, ANIMATIONS.md design notes
 └── tests/
-    ├── test_agent_autonomy.py           # /boot, /auto, memory boundaries, tool guards, Gemini checks
-    ├── test_ai_service.py               # OpenAI, Gemini, and Ollama HTTP adapters
-    ├── test_commands.py                 # Prefix parsing, aliases, authorization, error isolation
+    ├── test_actions.py                  # INSTINCT action parser & reaction allowlist tests
+    ├── test_agent_autonomy.py           # /boot, /auto, /model, memory boundaries, tool guards
+    ├── test_ai_service.py               # OpenAI, Gemini, Ollama, fallback & list_models tests
+    ├── test_animation.py                # Animation pacing, concurrency lock & FloodWait tests
+    ├── test_commands.py                 # Prefix parsing, aliases, private control boundary
     ├── test_config.py                   # Settings validation, env overrides, provider defaults
     ├── test_plugins.py                  # End-to-end tests for core, afk, forwarding, watch, AI
     ├── test_plugins_loader.py           # Plugin discovery & broken-plugin isolation
@@ -169,7 +177,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `MEMORY_DATABASE_PATH` | `data/memory.db` | SQLite path for agent memory and autonomy state |
 | `AGENT_WORKSPACE_DIR` | `.` | Root directory permitted for `workspace_file_reader` and `note_writer` |
 | `LOG_LEVEL` | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
-| `OWNER_IDS` | `""` | Optional extra user IDs allowed to invoke non-owner commands (`owner_only` commands like `/boot` and `/auto` remain locked to your account) |
+| `OWNER_IDS` | `""` | Trusted operator Telegram numeric IDs granted command authority in direct DMs only (`Saved Messages` and operator DMs) |
 | `AFK_COOLDOWN_SECONDS` | `300` | Per-chat cooldown between AFK auto-replies |
 | `AFK_AUTO_CLEAR` | `true` | Automatically clear AFK when you send a non-command outgoing message |
 | `ALERT_TARGET` | `me` | Destination for `.watch` alerts (`me` = Saved Messages, chat ID, or `@username`) |
@@ -177,7 +185,9 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `AI_PROVIDER` | `gemini` | Active AI backend: `gemini`, `openai`, or `ollama` |
 | `AI_API_KEY` | `""` | API key for Gemini or OpenAI-compatible endpoint |
 | `AI_BASE_URL` | *(per provider)* | Optional endpoint override |
-| `AI_MODEL` | *(per provider)* | Model ID (defaults: `gemini-2.5-flash`, `gpt-4o-mini`, `llama3.2`) |
+| `AI_MODEL` | *(per provider)* | Primary model ID or Gemini shortcut (defaults: `gemini-2.5-flash`, `gpt-4o-mini`, `llama3.2`) |
+| `AI_FALLBACK_MODELS` | `gemini-3.8-flash,gemini-3.5-flash,gemini-2.5-flash-lite` (for `gemini`) | Comma-separated fallback models retried automatically on `429`/`5xx`/`404`/timeout (`off` to disable) |
+| `AI_EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model used by semantic memory (`embedContent`) |
 | `AI_SYSTEM_PROMPT_FILE` | `prompts/system_prompt.md` | Markdown file loaded as the agent system prompt |
 | `AI_SYSTEM_PROMPT` | *(concise fallback)* | Fallback prompt if `AI_SYSTEM_PROMPT_FILE` is unset |
 | `AI_MAX_TOKENS` | `1200` | Max output tokens per generation (`>= 1`) |
@@ -188,6 +198,8 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `AUTO_DEFAULT_HOURLY_LIMIT` | `5` | Default autonomous replies per hour per group |
 | `AUTO_GLOBAL_HOURLY_LIMIT` | `20` | Global autonomous replies per hour across all groups |
 | `AUTO_GROUP_COOLDOWN_SECONDS` | `15` | Minimum seconds between autonomous replies in the same group |
+| `AUTO_AI_AUTHORIZED_PARTICIPANTS` | `""` | Explicit `chat_id:user_id` allowlist required for group AI ingestion (empty = group AI blocked) |
+| `AUTO_REACTIONS_ENABLED` | `false` | Permit INSTINCT emoji reactions (`👍`, `❤️`, `🔥`, `👏`, `🤔`, `👀`, `⚡`, `🙏`) in authorized groups |
 
 ---
 
@@ -199,8 +211,16 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
   AI_API_KEY=your_gemini_api_key
   AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
   AI_MODEL=gemini-2.5-flash
+  AI_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.5-flash,gemini-2.5-flash-lite
+  AI_EMBEDDING_MODEL=gemini-embedding-001
   ```
-  Supports text, structured JSON decisions (`responseMimeType`), multimodal `inlineData` (images, PDFs, audio), and embeddings (`text-embedding-004`).
+  Supports text, structured JSON decisions (`responseMimeType`), multimodal `inlineData` (images, PDFs, audio), live model discovery & hot-switching (`/model`), automatic retry across fallback models on rate-limit/transient errors, and embeddings (`gemini-embedding-001`, `gemini-embedding-2`).
+
+  Available Gemini model shortcuts for `/model set <alias>` or `.ai --model <alias>`:
+  - **Gemini 4:** `hydrogen` (`gemini-4-hydrogen`), `carbon` (`gemini-4-carbon`), `argon` (`gemini-4-argon`), `neon` (`gemini-4-neon`)
+  - **Gemini 3.x:** `3.8-flash` (`gemini-3.8-flash`), `3.7-flash` (`gemini-3.7-flash`), `3.6-flash` (`gemini-3.6-flash`), `3.5-flash` (`gemini-3.5-flash`), `3.5-lite` (`gemini-3.5-flash-lite`), `3.1-pro` (`gemini-3.1-pro-preview`), `3.1-lite` (`gemini-3.1-flash-lite`), `3-flash` (`gemini-3-flash-preview`)
+  - **Gemini 2.5 & Latest:** `pro` (`gemini-2.5-pro`), `flash` (`gemini-2.5-flash`), `lite` (`gemini-2.5-flash-lite`), `pro-latest`, `flash-latest`, `lite-latest`
+  - **Gemma 4 & Research:** `gemma-31b` (`gemma-4-31b-it`), `gemma-26b` (`gemma-4-26b-a4b-it`), `deep-research` (`deep-research-preview-04-2026`)
 
 - **OpenAI / OpenRouter / Groq / OpenAI-Compatible**:
   ```ini
@@ -266,6 +286,8 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `/auto memory forget <query>` | Delete matching memories from SQLite |
 | `/auto reset` | Prompt confirmation; run `/auto reset confirm` to reset group/autonomy settings |
 | `/auto help` | Show `/boot` and `/auto` command summary |
+| `/health` | Show NØX Vital Signs radar diagnostics in control chats (alias: `/nox`; pass `static` to skip animation) |
+| `/matrix \| /glitch \| /decrypt` | Play finite owner-only visual terminal animations in control chats |
 
 ### Core & AFK
 
@@ -294,7 +316,8 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 
 | Command | Description |
 |---|---|
-| `.ai <prompt>` | Run Private Mode assistant (`AgentCore.run_owner_assistant`); supports replying to text, photos, PDFs, or voice notes |
+| `.ai [--model <alias\|id>] <prompt>` | Run Private Mode assistant (`AgentCore.run_owner_assistant`); supports replying to text, photos, PDFs, or voice notes and one-off model overrides |
+| `/model [status \| list [filter] \| set <name\|alias> \| fallback <m1,m2\|off>]` | Inspect live available models, switch active Gemini model (persisting to `.env`), or update fallback chain *(owner-only)* |
 | `.sum [count=30] [--me]` | Summarize up to 200 recent chat messages (`--me` deletes command and sends privately to Saved Messages; alias: `.summarize`) |
 | `.draft [instruction] [--me]` | Draft a suggested reply from the last 15 messages (and replied message) |
 | `.autoreply status` | Show configured per-chat and DM auto-reply rules |

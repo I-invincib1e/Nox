@@ -107,3 +107,71 @@ async def test_ollama_allowed_without_api_key_and_errors_mapped() -> None:
         await ai_ollama.complete("hi")
     await ai_ollama.close()
 
+
+async def test_gemini_fallback_on_rate_limit_and_list_models() -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if request.method == "GET" and "/models?" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-4-hydrogen",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-embedding-001",
+                            "supportedGenerationMethods": ["embedContent"],
+                        },
+                    ]
+                },
+            )
+        calls.append(url)
+        if "gemini-4-hydrogen:generateContent" in url:
+            return httpx.Response(429, json={"error": {"message": "Rate limit"}})
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Fallback ok"}]}}]},
+        )
+
+    cfg = Settings(
+        api_id=1,
+        api_hash="hash",
+        ai_provider="gemini",
+        ai_api_key="gem-key",
+        ai_base_url="https://generativelanguage.googleapis.com/v1beta",
+        ai_model="gemini-4-hydrogen",
+        ai_fallback_models=("gemini-3.8-flash",),
+    )
+    ai = AIService(cfg, transport=httpx.MockTransport(handler))
+    try:
+        models, live = await ai.list_models()
+        assert live is True
+        assert models == ["gemini-4-hydrogen"]
+
+        reply = await ai.complete("Hi")
+        assert reply == "Fallback ok"
+        assert len(calls) == 2
+        assert "gemini-4-hydrogen" in calls[0]
+        assert "gemini-3.8-flash" in calls[1]
+    finally:
+        await ai.close()
+
+    # Auth errors (401) must NOT retry fallback models
+    auth_calls: list[str] = []
+
+    def auth_err(request: httpx.Request) -> httpx.Response:
+        auth_calls.append(str(request.url))
+        return httpx.Response(401, json={"error": {"message": "Bad key"}})
+
+    ai_auth = AIService(cfg, transport=httpx.MockTransport(auth_err))
+    try:
+        with pytest.raises(AIError, match="HTTP 401"):
+            await ai_auth.complete("Hi")
+        assert len(auth_calls) == 1
+    finally:
+        await ai_auth.close()
+

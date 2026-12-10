@@ -7,13 +7,87 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, set_key
 
 _PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "openai": ("https://api.openai.com/v1", "gpt-4o-mini"),
     "gemini": ("https://generativelanguage.googleapis.com/v1beta", "gemini-2.5-flash"),
     "ollama": ("http://localhost:11434/v1", "llama3.2"),
 }
+
+GEMINI_MODEL_ALIASES: dict[str, str] = {
+    "flash": "gemini-2.5-flash",
+    "lite": "gemini-2.5-flash-lite",
+    "pro": "gemini-2.5-pro",
+    "flash-latest": "gemini-flash-latest",
+    "lite-latest": "gemini-flash-lite-latest",
+    "pro-latest": "gemini-pro-latest",
+    "3-flash": "gemini-3-flash-preview",
+    "3.1-pro": "gemini-3.1-pro-preview",
+    "3.1-lite": "gemini-3.1-flash-lite",
+    "3.5-flash": "gemini-3.5-flash",
+    "3.5-lite": "gemini-3.5-flash-lite",
+    "3.6-flash": "gemini-3.6-flash",
+    "3.7-flash": "gemini-3.7-flash",
+    "3.8-flash": "gemini-3.8-flash",
+    "4-hydrogen": "gemini-4-hydrogen",
+    "hydrogen": "gemini-4-hydrogen",
+    "4-carbon": "gemini-4-carbon",
+    "carbon": "gemini-4-carbon",
+    "4-argon": "gemini-4-argon",
+    "argon": "gemini-4-argon",
+    "4-neon": "gemini-4-neon",
+    "neon": "gemini-4-neon",
+    "gemma-31b": "gemma-4-31b-it",
+    "gemma-26b": "gemma-4-26b-a4b-it",
+    "deep-research": "deep-research-preview-04-2026",
+}
+
+GEMINI_CURATED_MODELS: tuple[str, ...] = (
+    "gemini-4-hydrogen",
+    "gemini-4-carbon",
+    "gemini-4-argon",
+    "gemini-4-neon",
+    "gemini-3.8-flash",
+    "gemini-3.7-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-pro-preview",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-pro",
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-flash-latest",
+    "gemini-flash-lite-latest",
+    "gemini-pro-latest",
+    "gemma-4-31b-it",
+    "gemma-4-26b-a4b-it",
+    "deep-research-preview-04-2026",
+)
+
+_GEMINI_DEFAULT_FALLBACKS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-2.5-flash-lite",
+)
+
+
+def resolve_model_name(raw: str, provider: str) -> str:
+    """Resolve short aliases (like 'hydrogen' or 'pro') for Gemini, or pass model IDs through."""
+    cleaned = raw.strip()
+    if provider == "gemini":
+        return GEMINI_MODEL_ALIASES.get(cleaned.lower(), cleaned)
+    return cleaned
+
+
+def persist_env_setting(env_path: Path | None, key: str, value: str) -> bool:
+    """Update a setting in `.env` when an env file is active."""
+    if env_path is None or not env_path.is_file():
+        return False
+    set_key(str(env_path), key, value, quote_mode="never")
+    return True
 
 
 class ConfigError(ValueError):
@@ -122,6 +196,22 @@ def _parse_prefixes(raw: str | None, primary: str) -> tuple[str, ...]:
     return tuple(prefixes)
 
 
+def _parse_model_list(raw: str | None, provider: str) -> tuple[str, ...]:
+    if raw is None:
+        return _GEMINI_DEFAULT_FALLBACKS if provider == "gemini" else ()
+    stripped = raw.strip()
+    if not stripped or stripped.lower() in {"off", "none"}:
+        return ()
+    models: list[str] = []
+    for item in stripped.split(","):
+        if not item.strip():
+            continue
+        resolved = resolve_model_name(item, provider)
+        if resolved not in models:
+            models.append(resolved)
+    return tuple(models)
+
+
 def _load_system_prompt(raw_prompt: str | None, prompt_file_raw: str | None, default: str) -> str:
     if prompt_file_raw and prompt_file_raw.strip():
         file_path = Path(prompt_file_raw.strip())
@@ -157,6 +247,8 @@ class Settings:
     ai_api_key: str = ""
     ai_base_url: str = "https://api.openai.com/v1"
     ai_model: str = "gpt-4o-mini"
+    ai_fallback_models: tuple[str, ...] = ()
+    ai_embedding_model: str = "gemini-embedding-001"
     ai_system_prompt: str = (
         "You are a helpful, concise personal Telegram assistant. "
         "Keep replies clear and brief unless asked for detail."
@@ -217,7 +309,12 @@ class Settings:
 
         default_base_url, default_model = _PROVIDER_DEFAULTS[ai_provider]
         ai_base_url = (merged.get("AI_BASE_URL") or "").strip() or default_base_url
-        ai_model = (merged.get("AI_MODEL") or "").strip() or default_model
+        raw_model = (merged.get("AI_MODEL") or "").strip() or default_model
+        ai_model = resolve_model_name(raw_model, ai_provider)
+        ai_fallback_models = _parse_model_list(merged.get("AI_FALLBACK_MODELS"), ai_provider)
+        ai_embedding_model = (
+            merged.get("AI_EMBEDDING_MODEL") or ""
+        ).strip() or "gemini-embedding-001"
         prompt_file_raw = (merged.get("AI_SYSTEM_PROMPT_FILE") or "").strip()
         if not prompt_file_raw and Path("prompts/system_prompt.md").is_file() and env_path is not None:
             prompt_file_raw = "prompts/system_prompt.md"
@@ -251,6 +348,8 @@ class Settings:
             ai_api_key=(merged.get("AI_API_KEY") or "").strip(),
             ai_base_url=ai_base_url.rstrip("/"),
             ai_model=ai_model,
+            ai_fallback_models=ai_fallback_models,
+            ai_embedding_model=ai_embedding_model,
             ai_system_prompt=ai_system_prompt,
             ai_system_prompt_file=prompt_file,
             env_file=loaded_env_file,

@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict, deque
+from dataclasses import replace
 
 from telethon import events
 
 from telebot.commands import BotContext
+from telebot.config import GEMINI_MODEL_ALIASES, persist_env_setting, resolve_model_name
 from telebot.services.ai import AIError, ChatMessage
 from telebot.utils.telegram import edit_or_reply, format_display_name, resolve_chat
 
@@ -51,6 +53,23 @@ async def _deliver_ai_output(ctx: BotContext, event, text: str, *, send_to_me: b
     await edit_or_reply(event, text)
 
 
+def _extract_model_flag(raw_args: str) -> tuple[str | None, str]:
+    """Extract optional `--model <name>` or `-m <name>` prefix flag from prompt arguments."""
+    tokens = raw_args.split()
+    model_override: str | None = None
+    remaining: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok in {"--model", "-m"} and idx + 1 < len(tokens) and model_override is None:
+            model_override = tokens[idx + 1]
+            idx += 2
+            continue
+        remaining.append(tok)
+        idx += 1
+    return model_override, " ".join(remaining).strip()
+
+
 def setup(ctx: BotContext) -> None:
     prefix = ctx.settings.command_prefix
     chat_histories: dict[int, deque[ChatMessage]] = defaultdict(lambda: deque(maxlen=10))
@@ -59,8 +78,8 @@ def setup(ctx: BotContext) -> None:
     @ctx.command(
         "ai",
         category="AI",
-        description="Ask the configured AI model (supports replying to text, images, PDFs, or voice).",
-        usage=f"{prefix}ai <prompt>",
+        description="Ask the configured AI model (supports replying to media and --model <alias|id>).",
+        usage=f"{prefix}ai [--model pro|hydrogen|...] <prompt>",
     )
     async def cmd_ai(ctx: BotContext, event, args: str) -> None:
         # The owner assistant can retrieve personal memory and workspace files.
@@ -68,7 +87,7 @@ def setup(ctx: BotContext) -> None:
         if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
             await edit_or_reply(event, "NØX // Private assistant available only in Saved Messages or an operator DM.")
             return
-        prompt = args.strip()
+        model_override, prompt = _extract_model_flag(args)
         replied = await event.get_reply_message() if getattr(event, "is_reply", False) else None
         replied_text = (getattr(replied, "raw_text", None) or "").strip() if replied else ""
         has_media = bool(
@@ -77,7 +96,7 @@ def setup(ctx: BotContext) -> None:
         )
 
         if not prompt and not replied_text and not has_media:
-            await edit_or_reply(event, f"Usage: `{prefix}ai <prompt>` (or reply to a message/media).")
+            await edit_or_reply(event, f"Usage: `{prefix}ai [--model <name>] <prompt>` (or reply to a message/media).")
             return
 
         if replied_text:
@@ -103,14 +122,126 @@ def setup(ctx: BotContext) -> None:
                     prompt=combined,
                     replied_message=replied,
                     current_message=event,
+                    model=model_override,
                 )
             else:
-                reply = await ctx.ai.complete(combined)
+                reply = await ctx.ai.complete(combined, model=model_override)
         except AIError as exc:
             await edit_or_reply(event, f"**AI error:** {exc}")
             return
 
         await edit_or_reply(event, reply)
+
+    @ctx.command(
+        "model",
+        category="AI",
+        description="List, switch, or configure primary and fallback AI models.",
+        usage="/model [status | list [filter] | set <name|alias> | fallback <m1,m2|off>]",
+        owner_only=True,
+    )
+    async def cmd_model(ctx: BotContext, event, args: str) -> None:
+        if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
+            await edit_or_reply(event, "NØX // Model controls available only in Saved Messages or an operator DM.")
+            return
+        tokens = args.split()
+        sub = tokens[0].lower() if tokens else "status"
+
+        if sub == "status":
+            fallbacks = ", ".join(f"`{m}`" for m in ctx.settings.ai_fallback_models) or "`off`"
+            shortcuts = ", ".join(
+                f"`{k}`"
+                for k in (
+                    "hydrogen",
+                    "carbon",
+                    "argon",
+                    "neon",
+                    "3.8-flash",
+                    "3.5-flash",
+                    "3.1-pro",
+                    "pro",
+                    "flash",
+                    "lite",
+                    "gemma-31b",
+                )
+            )
+            lines = [
+                "**AI Model Configuration**",
+                f"- **Provider:** `{ctx.settings.ai_provider}`",
+                f"- **Active Model:** `{ctx.settings.ai_model}`",
+                f"- **Fallback Models:** {fallbacks}",
+                f"- **Embedding Model:** `{ctx.settings.ai_embedding_model}`",
+                f"- **Gemini Shortcuts:** {shortcuts}",
+                f"- **Tip:** use `/model list [filter]` or `/model set <name|alias>`.",
+            ]
+            await edit_or_reply(event, "\n".join(lines))
+            return
+
+        if sub == "list":
+            filt = " ".join(tokens[1:]).strip().lower()
+            models, from_live = await ctx.ai.list_models()
+            if filt:
+                models = [m for m in models if filt in m.lower()]
+            if not models:
+                await edit_or_reply(event, f"No models matched `{filt}`.")
+                return
+            source_label = "live API" if from_live else "curated catalog"
+            alias_by_model = {}
+            for alias, target in GEMINI_MODEL_ALIASES.items():
+                alias_by_model.setdefault(target, []).append(alias)
+            lines = [f"**Available Models** ({source_label}, {len(models)} shown)"]
+            for m in models[:45]:
+                marker = " *(active)*" if m == ctx.settings.ai_model else ""
+                aliases = alias_by_model.get(m)
+                alias_hint = f" — alias: {', '.join(f'`{a}`' for a in aliases)}" if aliases else ""
+                lines.append(f"- `{m}`{marker}{alias_hint}")
+            if len(models) > 45:
+                lines.append(f"\n*Showing first 45 of {len(models)}; filter with `/model list <keyword>`.*")
+            await edit_or_reply(event, "\n".join(lines))
+            return
+
+        if sub == "set":
+            if len(tokens) < 2:
+                await edit_or_reply(event, "Usage: `/model set <model_id_or_alias>`")
+                return
+            resolved = resolve_model_name(tokens[1], ctx.settings.ai_provider)
+            updated = replace(ctx.settings, ai_model=resolved)
+            ctx.settings = updated
+            ctx.ai.update_settings(updated)
+            if ctx.agent is not None:
+                ctx.agent.update_settings(updated)
+            persisted = persist_env_setting(updated.env_file, "AI_MODEL", resolved)
+            suffix = " (saved to `.env`)" if persisted else ""
+            await edit_or_reply(event, f"**Active AI model set to** `{resolved}`{suffix}.")
+            return
+
+        if sub == "fallback":
+            if len(tokens) < 2:
+                await edit_or_reply(event, "Usage: `/model fallback <m1,m2,...|off>`")
+                return
+            raw_fb = " ".join(tokens[1:]).strip()
+            if raw_fb.lower() in {"off", "none"}:
+                new_fb: tuple[str, ...] = ()
+                env_val = "off"
+            else:
+                items = [
+                    resolve_model_name(item, ctx.settings.ai_provider)
+                    for item in raw_fb.split(",")
+                    if item.strip()
+                ]
+                new_fb = tuple(dict.fromkeys(items))
+                env_val = ",".join(new_fb)
+            updated = replace(ctx.settings, ai_fallback_models=new_fb)
+            ctx.settings = updated
+            ctx.ai.update_settings(updated)
+            if ctx.agent is not None:
+                ctx.agent.update_settings(updated)
+            persisted = persist_env_setting(updated.env_file, "AI_FALLBACK_MODELS", env_val)
+            suffix = " (saved to `.env`)" if persisted else ""
+            fb_label = ", ".join(f"`{m}`" for m in new_fb) if new_fb else "`off`"
+            await edit_or_reply(event, f"**Fallback models set to** {fb_label}{suffix}.")
+            return
+
+        await edit_or_reply(event, "Usage: `/model <status|list|set|fallback>`")
 
     @ctx.command(
         "sum",

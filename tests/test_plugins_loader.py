@@ -40,9 +40,16 @@ async def test_builtin_plugins_load_cleanly(tmp_path: Path) -> None:
     )
 
     discovered = discover_plugin_names()
-    assert {"core", "afk", "forwarding", "monitor", "ai_assistant", "boot_and_auto"} <= set(
-        discovered
-    )
+    assert {
+        "core",
+        "afk",
+        "forwarding",
+        "monitor",
+        "ai_assistant",
+        "boot_and_auto",
+        "nox_health",
+        "nox_animations",
+    } <= set(discovered)
 
     loaded, failed = load_plugins(ctx)
     assert failed == {}
@@ -59,11 +66,16 @@ async def test_builtin_plugins_load_cleanly(tmp_path: Path) -> None:
         "archive",
         "watch",
         "ai",
+        "model",
         "sum",
         "draft",
         "autoreply",
         "boot",
         "auto",
+        "health",
+        "matrix",
+        "glitch",
+        "decrypt",
     } <= command_names
 
     if ctx.agent is not None:
