@@ -160,6 +160,12 @@ class Storage:
                     system_prompt TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS bot_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -469,4 +475,43 @@ class Storage:
             system_prompt=row["system_prompt"],
             updated_at=row["updated_at"],
         )
+
+    # -- Bot Settings (Log channel, etc.) -------------------------------------
+
+    def get_log_chat(self) -> tuple[int, str] | None:
+        """Return configured (chat_id, title) for operational log channel, or None."""
+        id_row = self._conn.execute(
+            "SELECT value FROM bot_settings WHERE key = 'log_chat_id'"
+        ).fetchone()
+        if id_row is None or not str(id_row["value"]).strip():
+            return None
+        title_row = self._conn.execute(
+            "SELECT value FROM bot_settings WHERE key = 'log_chat_title'"
+        ).fetchone()
+        title = str(title_row["value"]) if title_row else str(id_row["value"])
+        return int(id_row["value"]), title
+
+    def set_log_chat(self, chat_id: int, title: str) -> None:
+        """Persist operational log channel ID and title."""
+        now = _utc_now_iso()
+        with self._conn:
+            for key, value in (("log_chat_id", str(chat_id)), ("log_chat_title", title.strip() or str(chat_id))):
+                self._conn.execute(
+                    """
+                    INSERT INTO bot_settings (key, value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        value = excluded.value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (key, value, now),
+                )
+
+    def clear_log_chat(self) -> bool:
+        """Clear configured log channel; returns True if one was set."""
+        with self._conn:
+            cur = self._conn.execute(
+                "DELETE FROM bot_settings WHERE key IN ('log_chat_id', 'log_chat_title')"
+            )
+        return cur.rowcount > 0
 

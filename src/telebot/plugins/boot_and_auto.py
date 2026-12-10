@@ -73,7 +73,9 @@ def _format_boot_summary(summary: BootSummary, ctx: BotContext, *, extra_errors:
 
 def _ensure_agent(ctx: BotContext) -> AgentCore:
     if ctx.agent is None:
-        ctx.agent = AgentCore(ctx.client, ctx.settings, ctx.ai)
+        ctx.agent = AgentCore(ctx.client, ctx.settings, ctx.ai, log_callback=ctx.emit_log)
+    elif ctx.agent._log_callback is None:
+        ctx.agent._log_callback = ctx.emit_log
     return ctx.agent
 
 
@@ -119,6 +121,10 @@ def setup(ctx: BotContext) -> None:
             f"{art}\nNØX // {'ONLINE' if ok else 'DEGRADED'}",
         )
         await play_terminal(ctx, event, frames)
+        await ctx.emit_log(
+            f"NØX // Boot {'ONLINE' if ok else 'DEGRADED'} | AI={summary.ai_detail} | "
+            f"tools={summary.tools_count} | plugins={len(ctx.loaded_plugins)}"
+        )
 
     @ctx.command(
         "auto",
@@ -139,11 +145,13 @@ def setup(ctx: BotContext) -> None:
 
         if sub == "on":
             ctrl.enable()
+            await ctx.emit_log("NØX // Autonomy ON")
             await edit_or_reply(event, "**Autonomy ON.** Active Participant mode enabled.")
             return
 
         if sub == "off":
             cancelled = agent.stop_autonomous_immediately()
+            await ctx.emit_log(f"NØX // Autonomy OFF (cancelled `{cancelled}` task(s))")
             await edit_or_reply(
                 event,
                 f"**Autonomy OFF.** Immediately halted autonomous replies and cancelled `{cancelled}` pending task(s).",
@@ -160,6 +168,7 @@ def setup(ctx: BotContext) -> None:
                 await edit_or_reply(event, str(exc))
                 return
             st = ctrl.pause(delta)
+            await ctx.emit_log(f"NØX // Autonomy paused until `{st.paused_until}`")
             await edit_or_reply(event, f"**Autonomy paused** until `{st.paused_until}`.")
             return
 

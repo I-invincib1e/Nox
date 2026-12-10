@@ -91,6 +91,7 @@ Telebot/
 │       ├── monitor.py                   # .watch keyword/regex monitor + alerts
 │       ├── ai_assistant.py              # .ai, /model, .sum/.summarize, .draft, .autoreply
 │       ├── boot_and_auto.py             # /boot and /auto commands + authorized group listener
+│       ├── channels.py                  # .logc (log channel) and .gactive (active group manager)
 │       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
 │       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
 ├── docs/                                # AWAKENING.md, INSTINCT.md, ANIMATIONS.md design notes
@@ -286,6 +287,8 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `/auto memory forget <query>` | Delete matching memories from SQLite |
 | `/auto reset` | Prompt confirmation; run `/auto reset confirm` to reset group/autonomy settings |
 | `/auto help` | Show `/boot` and `/auto` command summary |
+| `.logc <channel_or_group_id \| here \| me \| status \| off>` | Set, test, inspect, or clear the operational log channel/group *(owner-only)* |
+| `.gactive <group_id \| here \| @username> [user_ids...]` | Activate a group (and optionally authorize participant user IDs in `.env`); supports `off`, `clear`, `status`, and `list` *(owner-only)* |
 | `/health` | Show NØX Vital Signs radar diagnostics in control chats (alias: `/nox`; pass `static` to skip animation) |
 | `/matrix \| /glitch \| /decrypt` | Play finite owner-only visual terminal animations in control chats |
 

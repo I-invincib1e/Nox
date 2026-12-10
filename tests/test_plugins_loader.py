@@ -47,6 +47,7 @@ async def test_builtin_plugins_load_cleanly(tmp_path: Path) -> None:
         "monitor",
         "ai_assistant",
         "boot_and_auto",
+        "channels",
         "nox_health",
         "nox_animations",
     } <= set(discovered)
@@ -72,6 +73,8 @@ async def test_builtin_plugins_load_cleanly(tmp_path: Path) -> None:
         "autoreply",
         "boot",
         "auto",
+        "logc",
+        "gactive",
         "health",
         "matrix",
         "glitch",

@@ -45,6 +45,7 @@ async def run_userbot(settings: Settings | None = None) -> None:
         ai=ai,
         agent=agent,
     )
+    agent._log_callback = ctx.emit_log
 
     async def _command_dispatcher(event: events.NewMessage.Event) -> None:
         await registry.dispatch(ctx, event)
@@ -78,6 +79,10 @@ async def run_userbot(settings: Settings | None = None) -> None:
             len(failed),
             len(registry.list_commands()),
             ",".join(cfg.command_prefixes),
+        )
+        await ctx.emit_log(
+            f"NØX // Online as **{getattr(me, 'first_name', 'User')}** ({username}) | "
+            f"`{len(loaded)}` plugins | `{len(registry.list_commands())}` commands"
         )
         await client.run_until_disconnected()
     finally:

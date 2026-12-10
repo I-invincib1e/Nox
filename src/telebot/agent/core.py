@@ -6,6 +6,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict, deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -119,10 +120,18 @@ async def extract_media_attachments(message: Any) -> list[MediaAttachment]:
 class AgentCore:
     """Coordinates autonomous group queues, memory retrieval, tool execution, and private assistant."""
 
-    def __init__(self, client: Any, settings: Settings, ai: AIService) -> None:
+    def __init__(
+        self,
+        client: Any,
+        settings: Settings,
+        ai: AIService,
+        *,
+        log_callback: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> None:
         self.client = client
         self.settings = settings
         self.ai = ai
+        self._log_callback = log_callback
         self.memory_db = MemoryDatabase(settings.memory_database_path)
         self.memory = MemoryManager(
             self.memory_db,
@@ -501,7 +510,15 @@ class AgentCore:
             is_private=False,
             outgoing=True,
         )
+        await self._emit_log(f"NØX // Group REPLY in **{chat_title}** (`{chat_id}`)")
         return True
+
+    async def _emit_log(self, text: str) -> None:
+        if self._log_callback is not None:
+            try:
+                await self._log_callback(text)
+            except Exception:
+                logger.debug("Ignoring AgentCore log_callback error.", exc_info=True)
 
     def _can_send(self, event: Any, epoch: int) -> bool:
         return (
@@ -531,4 +548,5 @@ class AgentCore:
                 return False
             self._reacted_messages[event.chat_id].append(event.id)
             self.controller.record_sent_reaction(event.chat_id)
+            await self._emit_log(f"NØX // Group REACT `{emoji}` in `{event.chat_id}`")
             return True

@@ -162,6 +162,9 @@ class CommandRegistry:
             await spec.handler(ctx, event, args)
         except Exception as exc:
             logger.exception("Error executing command %s%s", ctx.settings.command_prefix, spec.name)
+            await ctx.emit_log(
+                f"NØX // Command `{ctx.settings.command_prefix}{spec.name}` error: `{exc}`"
+            )
             await edit_or_reply(
                 event,
                 f"**Command `{ctx.settings.command_prefix}{spec.name}` failed:** `{exc}`",
@@ -223,4 +226,17 @@ class BotContext:
     def is_command_text(self, text: str | None) -> bool:
         """Return True if text parses as a registered command."""
         return self.registry.parse(text, self.settings.command_prefixes) is not None
+
+    async def emit_log(self, text: str) -> bool:
+        """Send an operational log line to the configured log channel, if set."""
+        target = self.storage.get_log_chat()
+        if target is None or not hasattr(self.client, "send_message"):
+            return False
+        log_chat_id, _ = target
+        try:
+            await self.client.send_message(log_chat_id, text)
+            return True
+        except Exception as exc:
+            logger.warning("Failed sending log message to %s: %s", log_chat_id, exc)
+            return False
 

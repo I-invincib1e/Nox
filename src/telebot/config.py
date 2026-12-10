@@ -179,6 +179,11 @@ def _parse_participant_pairs(raw: str | None) -> frozenset[tuple[int, int]]:
     return frozenset(pairs)
 
 
+def format_participant_pairs(pairs: frozenset[tuple[int, int]]) -> str:
+    """Serialize (chat_id, user_id) pairs for AUTO_AI_AUTHORIZED_PARTICIPANTS."""
+    return ",".join(f"{chat}:{user}" for chat, user in sorted(pairs))
+
+
 def _parse_prefixes(raw: str | None, primary: str) -> tuple[str, ...]:
     if not raw or not raw.strip():
         return (primary,) if primary == "/" else (primary, "/")
