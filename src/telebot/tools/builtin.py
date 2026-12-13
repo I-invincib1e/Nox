@@ -136,7 +136,7 @@ def register_builtin_tools(
         for item in hits:
             r = item.record
             lines.append(
-                f"[{r.scope} | conf={r.confidence:.2f} | src={r.source_title or r.source_chat_id}] {r.content}"
+                f"#{r.id} [{r.scope} | conf={r.confidence:.2f} | x{r.reinforce_count} | src={r.source_title or r.source_chat_id}] {r.content}"
             )
         return "\n".join(lines)
 
@@ -146,17 +146,28 @@ def register_builtin_tools(
             raise PermissionDeniedError("Personal memory can only be saved in private owner mode.")
         if requested_scope not in {"personal", "group", "global"}:
             raise ToolExecutionError("scope must be 'personal', 'group', or 'global'.")
-        confidence = 0.85 if ctx.is_private_owner else 0.6
-        rec = await memory.save(
+        confidence = 0.85 if ctx.is_private_owner else 0.65
+        res = await memory.save_with_lifecycle(
             scope=requested_scope,
             content=args["content"],
             topic=str(args.get("topic", "")),
+            subject_key=str(args.get("subject_key", "")),
+            memory_kind=str(args.get("memory_kind", "semantic")),
+            decay_tier=str(args.get("decay_tier", "standard")),
             chat_id=ctx.chat_id if requested_scope == "group" else None,
             source_chat_id=ctx.chat_id,
             source_title=ctx.chat_title,
             confidence=confidence,
             provenance="agent_tool",
         )
+        if res.record is None:
+            return f"Ignored candidate memory ({res.reason})."
+        rec = res.record
+        if res.action == "reinforced":
+            return f"Reinforced memory #{rec.id} in scope '{rec.scope}' (x{rec.reinforce_count}, conf={rec.confidence:.2f})."
+        if res.action == "superseded":
+            old_str = ", ".join(f"#{i}" for i in res.affected_ids)
+            return f"Saved memory #{rec.id} in scope '{rec.scope}' (superseded {old_str})."
         return f"Saved memory #{rec.id} in scope '{rec.scope}'."
 
     async def tool_web_search(args: dict[str, Any], ctx: ToolRunContext) -> str:
@@ -234,13 +245,16 @@ def register_builtin_tools(
     registry.register(
         ToolSpec(
             name="memory_save",
-            description="Save a durable fact or preference to scoped long-term memory.",
+            description="Save or update a durable fact, preference, or decision in scoped memory (deduplicates and supersedes conflicts).",
             input_schema={
                 "type": "object",
                 "properties": {
                     "content": {"type": "string"},
                     "scope": {"type": "string"},
                     "topic": {"type": "string"},
+                    "subject_key": {"type": "string"},
+                    "memory_kind": {"type": "string"},
+                    "decay_tier": {"type": "string"},
                 },
                 "required": ["content"],
             },

@@ -57,23 +57,24 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
   - Added per-call `usageMetadata` / OpenAI `usage` parsing, fallback tracking, reference public-rate USD estimation, SQLite persistence (`ai_usage_logs`), `/usage [24h|all|reset]`, and `/health` 24h usage summary.
   - Replaced reliance on uncalibrated LLM float scores with anchored discrete classification (`signal_tier`, `social_state`, `addressed_to`) combined with deterministic Python cues (`extract_conversation_signals`), uninvited distress/banter/monopoly vetoes, total-failure fail-closed `IGNORE`, and a stricter **fallback drift guard** whenever a fallback model serves an uninvited evaluation.
   - Built a 24-case multi-turn group evaluation benchmark (`evals/group_decisions.json`) + 8-query scoped retrieval/isolation benchmark (`evals/memory_retrieval.json`) and ran it live against Gemini (`24/24` exact & acceptable accuracy even with 6 live `429` fallbacks to `gemini-3.1-flash-lite`, `100%` Recall@3, `0` isolation violations, `21,703` tokens, `$0.002904` est. USD across completions).
+- **Memory & Summary Lifecycle Engine (`memory/lifecycle.py`, `database.py`, `retrieval.py`, `manager.py`, `core.py`, `.sum --save`, `.mount`, `/auto memory`):**
+  - Researched Mem0 (write-path extraction & synthesis), Zep/Graphiti (non-destructive bi-temporal invalidation & revision audit), and Generative Agents (recency×confidence×relevance decay) patterns and unified them into `MemoryLifecycleEngine`.
+  - Migrated `memories` non-destructively (`memory_kind`, `status`, `subject_key`, `reinforce_count`, `last_accessed_at`, `superseded_by`, `decay_rate`) and added `mounted_contexts`.
+  - Implemented selective background turn digestion (`AUTO_MEMORY_DIGEST_EVERY`), write-path exact/semantic deduplication (`REINFORCE`), conflict supersession (`SUPERSEDES`), cluster summarization + decayed archiving (`consolidate`), exponential temporal decay ranking, structured `.logc` memory cards, `.sum --save`, `.mount`, and `/auto memory <digest|consolidate|history>`.
+  - Added 7-check `evals/memory_lifecycle.json` benchmark achieving `7/7 (100.0%)` live on Gemini (`18` calls, `1,573` tokens, `$0.000282` est. USD) after tightening `_RECONCILE_PROMPT` so superseded stack terms aren't echoed into current merged truths.
 
 ---
 
 ## Things We Wanted, Hit Walls On, or Cannot Get (Yet)
 
-1. **Automated Memory & Rolling Summary Engine (Wanted, Not Built Yet):**
-   - `memory.db`, semantic embeddings (`gemini-embedding-001`), and `MemoryRetriever` exist, and `.sum` runs manually, but `memories` currently sits at `0` in production because `memory_save` is locked to private owner mode and no background extractor/summarizer exists yet.
-   - *Design decision:* We cannot safely fetch and mount context straight from the Telegram log channel on every incoming message (Telegram API latency + `FloodWaitError` risk). Instead, the planned engine will extract/summarize asynchronously into local `memory.db` (`~2–3s` in background with zero chat delay) and mirror to `KINETIC HERE` as an audit backup + manual `.mount` source.
-2. **Flagship / Heavy Gemini Models Under Free-Tier & Demand Limits:**
+1. **Flagship / Heavy Gemini Models Under Free-Tier & Demand Limits:**
    - We wanted to keep `gemini-3.8-flash` or Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-argon`) as primary responders, but live testing hit `429` quota limits (`gemini-4-carbon`, `gemini-4-neon`, `gemini-3.1-pro-preview`), `404` deprecation (`gemini-4-argon`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`), empty thinking-budget outputs (`gemini-4-hydrogen`), and 30s timeouts/`503` spikes (`gemini-3.8-flash`). Fast lite models (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) are what work reliably right now.
-3. **Telegram UI Limitations on Code Blocks & Animations:**
+2. **Telegram UI Limitations on Code Blocks & Animations:**
    - Telegram does not offer a flag inside `MessageEntityPre` to hide the top copy icon or language bar; stripping `MessageEntityPre` (`entities=[]`) on the final boot frame was the only way to render copy-free Braille art.
    - Telegram's anti-spam and `FloodWait` limits cap terminal animations at 5 frames spaced `>= 2s` apart — smooth real-time terminal streaming is not feasible on user accounts.
-4. **Live Unsandboxed Network Requirement & Daemon Lifespan:**
+3. **Live Unsandboxed Network Requirement & Daemon Lifespan:**
    - Standard sandboxed shells block MTProto socket connections (`WinError 5: Access is denied`), requiring unsandboxed execution for live Telegram sessions, and background session tasks can still be terminated when an external host session ends.
-5. **Unwired & Deferred Items:**
-   - **Memory Lifecycle Engine (Queued Next):** Deduplication, periodic consolidation, confidence decay, and contradiction/conflict handling are still missing (memory remains primarily save/search/forget plus JSONL logs).
+4. **Unwired & Deferred Items:**
    - Integrating `CORE_PSYCHOLOGY_AND_PHILOSOPHY.md` into runtime prompt adapters and a persisted evolving/abandoned belief ledger.
-   - Building the background Memory + Summary Engine, `.sum --save`, `.mount`, scheduler, persona modes, and BLACKBOX diagnostics.
-   - Automated unit/integration test runs still mock Telethon transports (`FakeTelegram`, `FakeBotClient`, `httpx.MockTransport`), complemented now by the live `python -m telebot.evals` behavioural + retrieval runner against real model APIs.
+   - Scheduler, persona modes, and BLACKBOX diagnostics.
+   - Automated unit/integration test runs still mock Telethon transports (`FakeTelegram`, `FakeBotClient`, `httpx.MockTransport`), complemented now by the live `python -m telebot.evals` decision, retrieval, and lifecycle runner against real model APIs.

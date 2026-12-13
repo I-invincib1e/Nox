@@ -10,8 +10,20 @@ from telethon.errors import FloodWaitError, MessageNotModifiedError
 from telethon.tl.types import PeerChannel
 
 MAX_MESSAGE_LENGTH = 4000
-_TME_PRIVATE_LINK_RE = re.compile(r"^(?:https?://)?t\.me/c/(\d+)(?:/\d+)?/?$", re.IGNORECASE)
-_TME_PUBLIC_LINK_RE = re.compile(r"^(?:https?://)?t\.me/([A-Za-z0-9_]{3,})(?:/\d+)?/?$", re.IGNORECASE)
+_TME_PRIVATE_LINK_RE = re.compile(r"^(?:https?://)?t\.me/c/(\d+)(?:/(\d+))?/?$", re.IGNORECASE)
+_TME_PUBLIC_LINK_RE = re.compile(r"^(?:https?://)?t\.me/([A-Za-z0-9_]{3,})(?:/(\d+))?/?$", re.IGNORECASE)
+
+
+def parse_message_link(raw: str) -> tuple[str, int] | None:
+    """Extract (chat_ref, message_id) from a t.me message link when a message ID is present."""
+    target = raw.strip()
+    if match := _TME_PRIVATE_LINK_RE.match(target):
+        if match.group(2):
+            return f"t.me/c/{match.group(1)}", int(match.group(2))
+    elif match := _TME_PUBLIC_LINK_RE.match(target):
+        if match.group(2):
+            return f"@{match.group(1)}", int(match.group(2))
+    return None
 
 
 def split_command_args(raw: str) -> list[str]:

@@ -12,8 +12,9 @@ from telethon import events
 
 from telebot.commands import BotContext
 from telebot.config import GEMINI_MODEL_ALIASES, persist_env_setting, resolve_model_name
+from telebot.memory.lifecycle import format_memory_log_card
 from telebot.services.ai import AIError, ChatMessage
-from telebot.utils.telegram import edit_or_reply, format_display_name, resolve_chat
+from telebot.utils.telegram import edit_or_reply, format_display_name, parse_message_link, resolve_chat
 
 logger = logging.getLogger(__name__)
 
@@ -263,21 +264,22 @@ def setup(ctx: BotContext) -> None:
     @ctx.command(
         "sum",
         category="AI",
-        description="Summarize recent messages in the current chat (use --me to send privately).",
-        usage=f"{prefix}sum [count=30] [--me]",
+        description="Summarize recent messages in the current chat (--me private, --save persists summary to memory + logc).",
+        usage=f"{prefix}sum [count=30] [--me] [--save]",
         aliases=("summarize",),
     )
     async def cmd_sum(ctx: BotContext, event, args: str) -> None:
         tokens = args.split()
         send_to_me = "--me" in tokens
+        save_memory = "--save" in tokens
         count = 30
         for tok in tokens:
-            if tok == "--me":
+            if tok in {"--me", "--save"}:
                 continue
             try:
                 count = int(tok)
             except ValueError:
-                await edit_or_reply(event, f"Usage: `{prefix}sum [count] [--me]`")
+                await edit_or_reply(event, f"Usage: `{prefix}sum [count] [--me] [--save]`")
                 return
 
         count = max(1, min(count, 200))
@@ -303,8 +305,33 @@ def setup(ctx: BotContext) -> None:
             await edit_or_reply(event, f"**AI error:** {exc}")
             return
 
+        save_note = ""
+        if save_memory:
+            if ctx.agent is None:
+                save_note = "\n\n*(Summary not saved: agent memory uninitialized.)*"
+            else:
+                mem_scope = "group" if getattr(event, "is_group", False) else "personal"
+                res = await ctx.agent.memory.save_with_lifecycle(
+                    scope=mem_scope,
+                    content=summary,
+                    topic=f"summary: {chat_title}",
+                    subject_key=f"summary.{event.chat_id}",
+                    memory_kind="summary",
+                    decay_tier="durable",
+                    chat_id=event.chat_id if mem_scope == "group" else None,
+                    source_chat_id=event.chat_id,
+                    source_title=chat_title,
+                    confidence=0.80,
+                    provenance="sum_command",
+                )
+                if res.record is not None:
+                    card = format_memory_log_card(res, chat_title=chat_title)
+                    if card:
+                        await ctx.emit_log(card, source_chat_id=event.chat_id)
+                    save_note = f"\n\n*Saved memory `#{res.record.id}` (`{res.action}`, scope=`{mem_scope}`).*"
+
         header = f"**Summary of {chat_title} ({len(transcript)} messages):**\n\n"
-        await _deliver_ai_output(ctx, event, header + summary, send_to_me=send_to_me)
+        await _deliver_ai_output(ctx, event, header + summary + save_note, send_to_me=send_to_me)
 
     @ctx.command(
         "draft",
@@ -492,6 +519,149 @@ def setup(ctx: BotContext) -> None:
             lines.append("- **By Scope:** " + " | ".join(scope_parts))
         lines.append("*Costs are approximate estimates from reference public pricing; zero counts are never fabricated.*")
         await edit_or_reply(event, "\n".join(lines))
+
+    @ctx.command(
+        "mount",
+        category="AI",
+        description="Mount a saved memory (#id), search hit, reply, or Telegram message link into active chat context.",
+        usage=f"{prefix}mount [#id | t.me/... | search <query> | status | clear [id]]",
+        owner_only=True,
+    )
+    async def cmd_mount(ctx: BotContext, event, args: str) -> None:
+        if ctx.agent is None:
+            await edit_or_reply(event, "Agent memory database is not initialized.")
+            return
+
+        raw = args.strip()
+        tokens = raw.split()
+        sub = tokens[0].lower() if tokens else ""
+        is_control = ctx.is_control_chat(event)
+
+        if sub in {"status", "list"} or (not raw and not getattr(event, "is_reply", False)):
+            mounts = ctx.agent.memory.list_mounts(event.chat_id, include_personal=is_control)
+            if not mounts:
+                await edit_or_reply(
+                    event,
+                    f"No mounted context for this chat. Mount with `{prefix}mount <#id | t.me/... | search <q>>` or reply to a message.",
+                )
+                return
+            lines = [f"**Mounted Contexts (`{len(mounts)}`):**"]
+            for m in mounts:
+                label = m.label or m.source_ref
+                lines.append(f"- `mount:{m.id}` [{label}] {m.content[:140]}")
+            await edit_or_reply(event, "\n".join(lines))
+            return
+
+        if sub == "clear":
+            mount_id: int | None = None
+            if len(tokens) >= 2:
+                try:
+                    mount_id = int(tokens[1])
+                except ValueError:
+                    await edit_or_reply(event, f"Usage: `{prefix}mount clear [mount_id]`")
+                    return
+            cleared = ctx.agent.memory.clear_mounts(event.chat_id, mount_id=mount_id)
+            await edit_or_reply(event, f"Unmounted `{cleared}` context entry(ies) for this chat.")
+            return
+
+        if sub == "search":
+            query = " ".join(tokens[1:]).strip()
+            if not query:
+                await edit_or_reply(event, f"Usage: `{prefix}mount search <query>`")
+                return
+            hits = await ctx.agent.memory.search(
+                query,
+                chat_id=event.chat_id,
+                include_personal=is_control,
+                limit=3,
+            )
+            if not hits:
+                await edit_or_reply(event, f"No matching memories found to mount for `{query}`.")
+                return
+            mounted_ids: list[str] = []
+            for h in hits:
+                r = h.record
+                m = ctx.agent.memory.add_mount(
+                    chat_id=event.chat_id,
+                    source_ref=f"memory:{r.id}",
+                    label=f"#{r.id} ({r.scope})",
+                    content=r.content,
+                    scope=r.scope,
+                    memory_id=r.id,
+                )
+                mounted_ids.append(f"`mount:{m.id}` (#{r.id})")
+            await edit_or_reply(event, f"Mounted {len(mounted_ids)} memory(ies): {', '.join(mounted_ids)}.")
+            return
+
+        if raw.startswith("#") and raw[1:].isdigit():
+            mem_id = int(raw[1:])
+            rec = ctx.agent.memory_db.get_memory(mem_id)
+            if rec is None:
+                await edit_or_reply(event, f"Memory `#{mem_id}` not found.")
+                return
+            if rec.scope == "personal" and not is_control:
+                await edit_or_reply(event, "NØX // Blocked: cannot mount a `personal` memory inside a group chat.")
+                return
+            if rec.scope == "group" and rec.chat_id != event.chat_id and not is_control:
+                await edit_or_reply(event, "NØX // Blocked: cannot mount another group's memory here.")
+                return
+            m = ctx.agent.memory.add_mount(
+                chat_id=event.chat_id,
+                source_ref=f"memory:{rec.id}",
+                label=f"#{rec.id} ({rec.scope})",
+                content=rec.content,
+                scope=rec.scope,
+                memory_id=rec.id,
+            )
+            await edit_or_reply(event, f"Mounted memory `#{rec.id}` as `mount:{m.id}`.")
+            return
+
+        parsed_link = parse_message_link(raw) if raw else None
+        if parsed_link is not None:
+            chat_ref, msg_id = parsed_link
+            try:
+                target_chat_id, target_title = await resolve_chat(ctx.client, chat_ref)
+                log_chat_id = ctx.get_log_chat_id()
+                if not is_control and target_chat_id not in {event.chat_id, log_chat_id}:
+                    await edit_or_reply(event, "NØX // External links can only be mounted in control chats or from your log channel.")
+                    return
+                fetched = await ctx.client.get_messages(target_chat_id, ids=msg_id)
+                msg_text = (getattr(fetched, "raw_text", None) or getattr(fetched, "text", None) or "").strip() if fetched else ""
+                if not msg_text:
+                    await edit_or_reply(event, f"Could not extract text from message `{msg_id}` in `{target_title}`.")
+                    return
+                mount_scope = "personal" if is_control else "group"
+                m = ctx.agent.memory.add_mount(
+                    chat_id=event.chat_id,
+                    source_ref=raw,
+                    label=f"tg:{target_title}/{msg_id}",
+                    content=msg_text,
+                    scope=mount_scope,
+                )
+                await edit_or_reply(event, f"Mounted Telegram message from **{target_title}** (`mount:{m.id}`, {len(msg_text)} chars).")
+                return
+            except Exception as exc:
+                await edit_or_reply(event, f"Failed mounting link: `{exc}`")
+                return
+
+        if getattr(event, "is_reply", False) and not raw:
+            replied = await event.get_reply_message()
+            rep_text = (getattr(replied, "raw_text", None) or "").strip() if replied else ""
+            if not rep_text:
+                await edit_or_reply(event, "Replied message contains no mountable text.")
+                return
+            mount_scope = "personal" if is_control else "group"
+            m = ctx.agent.memory.add_mount(
+                chat_id=event.chat_id,
+                source_ref=f"reply:{event.chat_id}/{getattr(replied, 'id', 0)}",
+                label=f"reply:{getattr(replied, 'id', 0)}",
+                content=rep_text,
+                scope=mount_scope,
+            )
+            await edit_or_reply(event, f"Mounted replied message (`mount:{m.id}`, {len(rep_text)} chars).")
+            return
+
+        await edit_or_reply(event, f"Usage: `{prefix}mount [#id | t.me/... | search <query> | status | clear]`")
 
     async def on_incoming(event) -> None:
         text = (getattr(event, "raw_text", None) or "").strip()

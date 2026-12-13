@@ -11,6 +11,7 @@ from telebot.agent.controller import parse_duration
 from telebot.agent.core import AgentCore, BootSummary
 from telebot.commands import BotContext
 from telebot.config import ConfigError, Settings
+from telebot.memory.lifecycle import format_memory_log_card
 from telebot.utils.telegram import edit_or_reply, format_display_name
 from telebot.utils.telegram_animation import play_terminal
 
@@ -40,7 +41,7 @@ _AUTO_HELP = """**Autonomy Commands (`/auto` or `.auto`)**
 - `/auto group on | off | status | mute | unmute` — Control autonomy in the current group
 - `/auto limit <N | off>` — Set max autonomous replies per hour per group (`0`/`off` = unlimited)
 - `/auto quiet <HH:MM> <HH:MM> | off` — Configure quiet hours (24h format)
-- `/auto memory status | search <q> | forget <q>` — Inspect, search, or delete stored memories
+- `/auto memory status | search <q> | forget <q> | digest | consolidate | history` — Inspect, digest, consolidate, audit, or delete memories
 - `/auto reset` — Reset autonomous state (requires confirmation)"""
 
 
@@ -363,12 +364,16 @@ def setup(ctx: BotContext) -> None:
             mem_sub = tokens[1].lower() if len(tokens) >= 2 else "status"
             if mem_sub == "status":
                 counts = agent.memory.stats()
+                lc = agent.memory.lifecycle_stats()
                 await edit_or_reply(
                     event,
                     "**Memory Store Status**\n"
-                    f"- **Personal:** `{counts['personal']}`\n"
-                    f"- **Group:** `{counts['group']}`\n"
-                    f"- **Global Shared:** `{counts['global']}`\n"
+                    f"- **Personal:** `{counts['personal']}` active\n"
+                    f"- **Group:** `{counts['group']}` active\n"
+                    f"- **Global Shared:** `{counts['global']}` active\n"
+                    f"- **Lifecycle:** `superseded={lc['superseded']}`, `consolidated={lc['consolidated']}`, "
+                    f"`archived={lc['archived']}`, `mounted={lc['mounted']}`\n"
+                    f"- **Auto Digest:** every `{ctx.settings.auto_memory_digest_every}` turns\n"
                     f"- **Database:** `{ctx.settings.memory_database_path}`",
                 )
                 return
@@ -391,7 +396,91 @@ def setup(ctx: BotContext) -> None:
                 for h in hits:
                     r = h.record
                     lines.append(
-                        f"- `#{r.id}` [{r.scope} | {r.confidence:.2f}] {r.content[:160]}"
+                        f"- `#{r.id}` [{r.scope} | conf={r.confidence:.2f} | x{r.reinforce_count}] {r.content[:150]}"
+                    )
+                await edit_or_reply(event, "\n".join(lines))
+                return
+            if mem_sub == "digest":
+                chat = await event.get_chat()
+                title = format_display_name(chat, fallback=str(event.chat_id))
+                turns = list(agent._buffers.get(event.chat_id, ()))
+                if not turns and hasattr(ctx.client, "iter_messages"):
+                    collected: list[str] = []
+                    async for msg in ctx.client.iter_messages(event.chat_id, limit=20):
+                        raw_msg = (getattr(msg, "raw_text", None) or "").strip()
+                        if not raw_msg or ctx.is_command_text(raw_msg):
+                            continue
+                        snd = await msg.get_sender()
+                        sname = "Me" if getattr(msg, "out", False) else format_display_name(snd)
+                        collected.append(f"{sname}: {raw_msg}")
+                    collected.reverse()
+                    turns = collected
+                if not turns:
+                    await edit_or_reply(event, "No recent conversation turns found to digest.")
+                    return
+                target_scope = "group" if getattr(event, "is_group", False) else "personal"
+                results = await agent.memory.digest_turns(
+                    turns,
+                    scope=target_scope,
+                    chat_id=event.chat_id if target_scope == "group" else None,
+                    chat_title=title,
+                    provenance="manual_digest",
+                )
+                if not results:
+                    await edit_or_reply(event, "No durable memories extracted from recent turns (chatter filtered).")
+                    return
+                added = sum(1 for r in results if r.action == "added")
+                reinf = sum(1 for r in results if r.action == "reinforced")
+                sup = sum(1 for r in results if r.action == "superseded")
+                for res in results:
+                    card = format_memory_log_card(res, chat_title=title)
+                    if card:
+                        await ctx.emit_log(card, source_chat_id=event.chat_id)
+                details = "\n".join(
+                    f"- `#{r.record.id}` [{r.action}] {r.record.content[:120]}"
+                    for r in results
+                    if r.record is not None
+                )
+                await edit_or_reply(
+                    event,
+                    f"**Memory Digest ({title})**: added `{added}`, reinforced `{reinf}`, superseded `{sup}`\n{details}",
+                )
+                return
+            if mem_sub == "consolidate":
+                target_scope = "group" if getattr(event, "is_group", False) else "personal"
+                rep = await agent.memory.consolidate(
+                    scope=target_scope,
+                    chat_id=event.chat_id if target_scope == "group" else None,
+                )
+                global_rep = (
+                    await agent.memory.consolidate(scope="global", chat_id=None)
+                    if target_scope == "personal"
+                    else None
+                )
+                extra = (
+                    f" | global: clusters `{global_rep.clusters_merged}`, archived `{global_rep.records_archived}`"
+                    if global_rep
+                    else ""
+                )
+                await edit_or_reply(
+                    event,
+                    f"**Memory Consolidated (`{target_scope}`)**: "
+                    f"clusters `{rep.clusters_merged}`, consolidated `{rep.records_consolidated}`, archived `{rep.records_archived}`{extra}",
+                )
+                return
+            if mem_sub == "history":
+                lim = 8
+                if len(tokens) >= 3 and tokens[2].isdigit():
+                    lim = max(1, min(20, int(tokens[2])))
+                hist = agent.memory.list_history(limit=lim)
+                if not hist:
+                    await edit_or_reply(event, "No superseded, consolidated, or archived memory revisions recorded yet.")
+                    return
+                lines = [f"**Memory Lifecycle History (`{len(hist)}`):**"]
+                for r in hist:
+                    arrow = f" -> #{r.superseded_by}" if r.superseded_by else ""
+                    lines.append(
+                        f"- `#{r.id}` [{r.status.upper()}{arrow} | {r.scope}] {r.content[:130]}"
                     )
                 await edit_or_reply(event, "\n".join(lines))
                 return
@@ -403,7 +492,7 @@ def setup(ctx: BotContext) -> None:
                 deleted = agent.memory.forget(query)
                 await edit_or_reply(event, f"Removed `{deleted}` memory record(s) matching `{query}`.")
                 return
-            await edit_or_reply(event, "Usage: `/auto memory <status|search|forget>`")
+            await edit_or_reply(event, "Usage: `/auto memory <status|search|forget|digest|consolidate|history>`")
             return
 
         if sub == "reset":

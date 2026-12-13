@@ -109,14 +109,36 @@ class EvalUsageTotals:
 
 
 @dataclass(frozen=True, slots=True)
+class LifecycleCaseResult:
+    """Single evaluated memory lifecycle (dedup/conflict/extraction/consolidation) check."""
+
+    case_id: str
+    kind: str
+    passed: bool
+    detail: str
+    latency_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class LifecycleEvalReport:
+    """Aggregate memory lifecycle accuracy report."""
+
+    total: int
+    passed: int
+    accuracy: float
+    results: tuple[LifecycleCaseResult, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class FullEvalReport:
-    """Combined decision, retrieval, and telemetry benchmark report."""
+    """Combined decision, retrieval, lifecycle, and telemetry benchmark report."""
 
     model_configured: str
     provider: str
     decisions: DecisionEvalReport | None
     retrieval: RetrievalEvalReport | None
     usage: EvalUsageTotals
+    lifecycle: LifecycleEvalReport | None = None
 
 
 def _percentile(values: Sequence[float], pct: float) -> float:
@@ -265,6 +287,7 @@ async def run_retrieval_eval(
             confidence=float(item.get("confidence", 0.8)),
             provenance="eval",
             compute_embedding=compute_embeddings,
+            dedup=False,
         )
         id_to_key[rec.id] = str(item["key"])
 
@@ -332,6 +355,114 @@ async def run_retrieval_eval(
     )
 
 
+async def run_lifecycle_eval(
+    ai: AIService | None,
+    dataset: dict[str, Any],
+    *,
+    compute_embeddings: bool = True,
+) -> LifecycleEvalReport:
+    """Benchmark memory deduplication, conflict supersession, noise filtering, and consolidation."""
+    db = MemoryDatabase(":memory:")
+    results: list[LifecycleCaseResult] = []
+    with tempfile.TemporaryDirectory() as tmpdir:
+        mem = MemoryManager(
+            db,
+            ai=ai,
+            conversations_dir=Path(tmpdir) / "conversations",
+        )
+        try:
+            for case in dataset.get("reconcile_cases") or ():
+                t0 = time.perf_counter()
+                scope = str(case["scope"])
+                seed = case["seed"]
+                incoming = case["incoming"]
+                seed_chat = seed.get("override_chat_id", case.get("chat_id"))
+                inc_chat = incoming.get("override_chat_id", case.get("chat_id"))
+
+                await mem.save_with_lifecycle(
+                    scope=scope,
+                    chat_id=seed_chat,
+                    content=str(seed["content"]),
+                    topic=str(seed.get("topic") or ""),
+                    subject_key=str(seed.get("subject_key") or ""),
+                    compute_embedding=compute_embeddings,
+                    dedup=True,
+                )
+                res = await mem.save_with_lifecycle(
+                    scope=scope,
+                    chat_id=inc_chat,
+                    content=str(incoming["content"]),
+                    topic=str(incoming.get("topic") or ""),
+                    subject_key=str(incoming.get("subject_key") or ""),
+                    compute_embedding=compute_embeddings,
+                    dedup=True,
+                )
+                active_rows = db.fetch_memories(
+                    scopes=(scope,),
+                    chat_id=seed_chat if scope == "group" else None,
+                    limit=50,
+                    include_inactive=False,
+                )
+                hits = await mem.search(
+                    str(case["search_query"]),
+                    chat_id=seed_chat,
+                    include_personal=(scope == "personal"),
+                    limit=3,
+                )
+                top_text = " | ".join(h.record.content for h in hits)
+                expected_actions = {str(a).lower() for a in case.get("expected_actions") or ()}
+                must_contain = str(case.get("must_contain") or "")
+                must_not = str(case.get("must_not_contain") or "")
+
+                ok = (
+                    res.action in expected_actions
+                    and len(active_rows) == int(case["expect_active_after"])
+                    and (not must_contain or must_contain.lower() in top_text.lower())
+                    and (not must_not or must_not.lower() not in top_text.lower())
+                )
+                results.append(
+                    LifecycleCaseResult(
+                        case_id=str(case["id"]),
+                        kind=str(case["kind"]),
+                        passed=ok,
+                        detail=f"action={res.action}, active={len(active_rows)}, reason={res.reason}",
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    )
+                )
+
+            if ai is not None and ai.is_configured:
+                for case in dataset.get("extraction_cases") or ():
+                    t0 = time.perf_counter()
+                    extracted = await mem.lifecycle.extract_candidates(
+                        tuple(case["turns"]),
+                        scope="group",
+                        chat_id=-8000,
+                        chat_title="Eval Room",
+                    )
+                    n = len(extracted)
+                    ok = int(case["expect_min"]) <= n <= int(case["expect_max"])
+                    results.append(
+                        LifecycleCaseResult(
+                            case_id=str(case["id"]),
+                            kind="extraction",
+                            passed=ok,
+                            detail=f"extracted={n}",
+                            latency_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                        )
+                    )
+        finally:
+            db.close()
+
+    total = len(results)
+    passed = sum(1 for r in results if r.passed)
+    return LifecycleEvalReport(
+        total=total,
+        passed=passed,
+        accuracy=round(passed / total, 4) if total else 0.0,
+        results=tuple(results),
+    )
+
+
 def _summarize_usage(records: Sequence[AIUsageRecord]) -> EvalUsageTotals:
     return EvalUsageTotals(
         calls=len(records),
@@ -356,11 +487,12 @@ async def run_full_eval(
     eval_dir: Path = _DEFAULT_EVAL_DIR,
     decisions_only: bool = False,
     retrieval_only: bool = False,
+    lifecycle_only: bool = False,
     lexical_only: bool = False,
     delay_ms: int = 100,
     limit: int | None = None,
 ) -> FullEvalReport:
-    """Run decision and retrieval evaluations in an isolated temporary SQLite store."""
+    """Run decision, retrieval, and lifecycle evaluations in isolated temporary SQLite stores."""
     owns_ai = ai is None
     service = ai or AIService(settings)
     usage_records: list[AIUsageRecord] = []
@@ -380,16 +512,26 @@ async def run_full_eval(
 
         decision_report: DecisionEvalReport | None = None
         retrieval_report: RetrievalEvalReport | None = None
+        lifecycle_report: LifecycleEvalReport | None = None
         try:
-            if not retrieval_only:
+            run_all = not (decisions_only or retrieval_only or lifecycle_only)
+            if run_all or decisions_only:
                 scenarios = load_decision_scenarios(eval_dir / "group_decisions.json")
                 decision_report = await run_decision_eval(
                     engine, scenarios, delay_ms=delay_ms, limit=limit
                 )
-            if not decisions_only:
+            if run_all or retrieval_only:
                 dataset = load_retrieval_dataset(eval_dir / "memory_retrieval.json")
                 retrieval_report = await run_retrieval_eval(
                     memory, dataset, compute_embeddings=not lexical_only
+                )
+            lifecycle_path = eval_dir / "memory_lifecycle.json"
+            if (run_all or lifecycle_only) and lifecycle_path.is_file():
+                lc_data = load_retrieval_dataset(lifecycle_path)
+                lifecycle_report = await run_lifecycle_eval(
+                    None if lexical_only else service,
+                    lc_data,
+                    compute_embeddings=not lexical_only,
                 )
         finally:
             service.set_usage_callback(prev_callback)
@@ -405,6 +547,7 @@ async def run_full_eval(
         provider=settings.ai_provider,
         decisions=decision_report,
         retrieval=retrieval_report,
+        lifecycle=lifecycle_report,
         usage=_summarize_usage(usage_records),
     )
 
@@ -452,6 +595,19 @@ def format_report_text(report: FullEvalReport) -> str:
             ]
         )
 
+    if report.lifecycle is not None:
+        lc = report.lifecycle
+        lines.extend(
+            [
+                "",
+                f"Lifecycle Suite ({lc.total} checks):",
+                f"  Passed                  : {lc.passed}/{lc.total} ({lc.accuracy * 100:.1f}%)",
+            ]
+        )
+        for item in lc.results:
+            mark = "OK" if item.passed else "FAIL"
+            lines.append(f"  - [{mark}] {item.case_id} ({item.kind}): {item.detail} [{item.latency_ms:.1f}ms]")
+
     u = report.usage
     lines.extend(
         [
@@ -467,9 +623,10 @@ def format_report_text(report: FullEvalReport) -> str:
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run NØX behavioral decision and memory retrieval evals.")
+    parser = argparse.ArgumentParser(description="Run NØX behavioral, retrieval, and memory lifecycle evals.")
     parser.add_argument("--decisions-only", action="store_true", help="Run only the group decision suite.")
     parser.add_argument("--retrieval-only", action="store_true", help="Run only the memory retrieval suite.")
+    parser.add_argument("--lifecycle-only", action="store_true", help="Run only the memory lifecycle suite.")
     parser.add_argument("--lexical-only", action="store_true", help="Skip live embedding calls during retrieval eval.")
     parser.add_argument("--model", type=str, default=None, help="Override configured AI_MODEL (accepts aliases).")
     parser.add_argument("--delay-ms", type=int, default=120, help="Delay between live decision API calls.")
@@ -493,6 +650,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             settings,
             decisions_only=args.decisions_only,
             retrieval_only=args.retrieval_only,
+            lifecycle_only=args.lifecycle_only,
             lexical_only=args.lexical_only,
             delay_ms=max(0, args.delay_ms),
             limit=args.limit,

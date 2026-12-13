@@ -25,6 +25,7 @@ from telebot.agent.tool_registry import ToolRegistry
 from telebot.config import Settings
 from telebot.logging_setup import sanitize_preview
 from telebot.memory.database import MemoryDatabase
+from telebot.memory.lifecycle import MemoryWriteResult, format_memory_log_card
 from telebot.memory.manager import MemoryManager
 from telebot.services.ai import AIError, AIService, AIUsageRecord, MediaAttachment
 from telebot.tools.builtin import register_builtin_tools
@@ -154,6 +155,7 @@ class AgentCore:
         self._action_lock = asyncio.Lock()
         self._flood_until = 0.0
         self._reacted_messages: dict[int, deque[int]] = defaultdict(lambda: deque(maxlen=100))
+        self._digest_turn_counts: dict[int, int] = defaultdict(int)
         if hasattr(ai, "set_usage_callback"):
             ai.set_usage_callback(self._record_ai_usage)
 
@@ -317,9 +319,20 @@ class AgentCore:
         mem_block = "\n".join(
             f"- [{m.record.scope}] {m.record.content}" for m in memories
         )
-        full_prompt = prompt
+        mounts = self.memory.list_mounts(chat_id, include_personal=True)
+        mount_block = "\n".join(
+            f"- [{mt.label or mt.source_ref}] {mt.content}" for mt in mounts
+        )
+        parts: list[str] = []
+        if mount_block:
+            parts.append(f"Mounted reference context:\n{mount_block}")
         if mem_block:
-            full_prompt = f"Relevant stored memory:\n{mem_block}\n\nOwner request:\n{prompt}"
+            parts.append(f"Relevant stored memory:\n{mem_block}")
+        full_prompt = (
+            "\n\n".join(parts) + f"\n\nOwner request:\n{prompt}"
+            if parts
+            else prompt
+        )
 
         tool_ctx = ToolRunContext(
             chat_id=chat_id,
@@ -476,6 +489,19 @@ class AgentCore:
             is_private=False,
             outgoing=False,
         )
+        if self.settings.auto_memory_digest_every > 0:
+            self._digest_turn_counts[chat_id] += 1
+            if self._digest_turn_counts[chat_id] >= self.settings.auto_memory_digest_every:
+                self._digest_turn_counts[chat_id] = 0
+                digest_task = asyncio.create_task(
+                    self.digest_group_background(
+                        chat_id,
+                        chat_title,
+                        expected_epoch=epoch,
+                        turns=list(self._buffers[chat_id]),
+                    )
+                )
+                self.controller.register_task(chat_id, digest_task)
 
         # Strictly group + global shared memories only (NEVER personal memory!)
         memories = await self.memory.search(
@@ -563,6 +589,14 @@ class AgentCore:
         mem_lines = "\n".join(
             f"- [{m.record.scope}] {m.record.content}" for m in memories
         ) or "None"
+        mounts = self.memory.list_mounts(chat_id, include_personal=False)
+        mount_block = (
+            "Mounted reference context:\n"
+            + "\n".join(f"- [{mt.label or mt.source_ref}] {mt.content}" for mt in mounts)
+            + "\n\n"
+            if mounts
+            else ""
+        )
         context_lines = "\n".join(list(self._buffers[chat_id])[-12:])
         group_system = (
             f"{self.settings.ai_system_prompt}\n\n"
@@ -571,6 +605,7 @@ class AgentCore:
         )
         user_prompt = (
             f"Group: {chat_title}\n"
+            f"{mount_block}"
             f"Relevant shared/group memories:\n{mem_lines}\n\n"
             f"Recent group context:\n{context_lines}\n\n"
             f"Reply naturally and concisely to {sender_name}'s latest message."
@@ -686,6 +721,49 @@ class AgentCore:
             f"tools=`{tools_str}` | `{elapsed_ms:.0f}ms`\n> {preview}"
         )
         return True
+
+    async def digest_group_background(
+        self,
+        chat_id: int,
+        chat_title: str,
+        *,
+        expected_epoch: int,
+        turns: list[str],
+    ) -> list[MemoryWriteResult]:
+        """Extract durable group facts asynchronously without adding reply latency."""
+        if not self.controller.check_group_eligibility(chat_id, expected_epoch=expected_epoch).allowed:
+            return []
+        try:
+            results = await self.memory.digest_turns(
+                turns,
+                scope="group",
+                chat_id=chat_id,
+                chat_title=chat_title,
+                provenance="auto_digest",
+            )
+            for res in results:
+                card = format_memory_log_card(res, chat_title=chat_title)
+                if card:
+                    await self._emit_log(card, verbose_only=(res.action == "reinforced"))
+            active_group = len(
+                self.memory_db.fetch_memories(
+                    scopes=("group",), chat_id=chat_id, limit=50, include_inactive=False
+                )
+            )
+            if active_group >= 15:
+                report = await self.memory.consolidate(scope="group", chat_id=chat_id)
+                if report.clusters_merged or report.records_archived:
+                    await self._emit_log(
+                        f"NØX // Group memory consolidated in **{chat_title}** (`{chat_id}`): "
+                        f"clusters=`{report.clusters_merged}`, archived=`{report.records_archived}`",
+                        verbose_only=True,
+                    )
+            return results
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.debug("Background memory digest error in %r (%s): %s", chat_title, chat_id, exc)
+            return []
 
     async def _emit_log(self, text: str, *, verbose_only: bool = False) -> None:
         if self._log_callback is not None:

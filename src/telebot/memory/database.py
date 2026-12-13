@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,7 +16,7 @@ def _utc_now_iso() -> str:
 
 @dataclass(frozen=True, slots=True)
 class MemoryRecord:
-    """Single stored memory item with scope, provenance, confidence, and optional embedding."""
+    """Single stored memory item with scope, provenance, confidence, lifecycle state, and embedding."""
 
     id: int
     scope: str
@@ -29,6 +30,28 @@ class MemoryRecord:
     embedding: tuple[float, ...]
     created_at: str
     updated_at: str
+    memory_kind: str = "semantic"
+    status: str = "active"
+    subject_key: str = ""
+    reinforce_count: int = 1
+    access_count: int = 0
+    last_accessed_at: str = ""
+    superseded_by: int | None = None
+    decay_rate: float = 0.02
+
+
+@dataclass(frozen=True, slots=True)
+class MountedContext:
+    """Explicitly mounted memory, digest, or Telegram log-channel excerpt for request injection."""
+
+    id: int
+    chat_id: int
+    source_ref: str
+    label: str
+    content: str
+    scope: str
+    memory_id: int | None
+    created_at: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,10 +153,31 @@ class MemoryDatabase:
                     provenance TEXT NOT NULL DEFAULT '',
                     embedding_json TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    memory_kind TEXT NOT NULL DEFAULT 'semantic',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    subject_key TEXT NOT NULL DEFAULT '',
+                    reinforce_count INTEGER NOT NULL DEFAULT 1,
+                    access_count INTEGER NOT NULL DEFAULT 0,
+                    last_accessed_at TEXT NOT NULL DEFAULT '',
+                    superseded_by INTEGER,
+                    decay_rate REAL NOT NULL DEFAULT 0.02
                 );
                 CREATE INDEX IF NOT EXISTS idx_memories_scope_chat
                     ON memories (scope, chat_id);
+
+                CREATE TABLE IF NOT EXISTS mounted_contexts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    source_ref TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    content TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'mounted',
+                    memory_id INTEGER,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mounted_chat
+                    ON mounted_contexts (chat_id, id);
 
                 CREATE TABLE IF NOT EXISTS autonomy_global (
                     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -185,6 +229,34 @@ class MemoryDatabase:
                     ON ai_usage_logs (model_used);
                 """
             )
+            self._ensure_memory_lifecycle_columns()
+            self._conn.executescript(
+                """
+                CREATE INDEX IF NOT EXISTS idx_memories_status_scope
+                    ON memories (status, scope, chat_id);
+                CREATE INDEX IF NOT EXISTS idx_memories_subject
+                    ON memories (scope, chat_id, subject_key);
+                """
+            )
+
+    def _ensure_memory_lifecycle_columns(self) -> None:
+        existing = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        migrations = (
+            ("memory_kind", "TEXT NOT NULL DEFAULT 'semantic'"),
+            ("status", "TEXT NOT NULL DEFAULT 'active'"),
+            ("subject_key", "TEXT NOT NULL DEFAULT ''"),
+            ("reinforce_count", "INTEGER NOT NULL DEFAULT 1"),
+            ("access_count", "INTEGER NOT NULL DEFAULT 0"),
+            ("last_accessed_at", "TEXT NOT NULL DEFAULT ''"),
+            ("superseded_by", "INTEGER"),
+            ("decay_rate", "REAL NOT NULL DEFAULT 0.02"),
+        )
+        for col, definition in migrations:
+            if col not in existing:
+                self._conn.execute(f"ALTER TABLE memories ADD COLUMN {col} {definition}")
 
     def ping(self) -> bool:
         """Verify SQLite memory store is reachable and responsive."""
@@ -208,9 +280,17 @@ class MemoryDatabase:
         confidence: float = 0.7,
         provenance: str = "",
         embedding: list[float] | None = None,
+        memory_kind: str = "semantic",
+        status: str = "active",
+        subject_key: str = "",
+        reinforce_count: int = 1,
+        superseded_by: int | None = None,
+        decay_rate: float = 0.02,
     ) -> MemoryRecord:
         if scope not in {"personal", "group", "global"}:
             raise ValueError(f"Invalid memory scope: {scope!r}")
+        if status not in {"active", "superseded", "consolidated", "archived"}:
+            raise ValueError(f"Invalid memory status: {status!r}")
         now = _utc_now_iso()
         emb_json = json.dumps(embedding) if embedding else ""
         with self._conn:
@@ -218,8 +298,10 @@ class MemoryDatabase:
                 """
                 INSERT INTO memories
                     (scope, chat_id, source_chat_id, source_title, content, topic,
-                     confidence, provenance, embedding_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     confidence, provenance, embedding_json, created_at, updated_at,
+                     memory_kind, status, subject_key, reinforce_count, access_count,
+                     last_accessed_at, superseded_by, decay_rate)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     scope,
@@ -233,10 +315,22 @@ class MemoryDatabase:
                     emb_json,
                     now,
                     now,
+                    memory_kind.strip() or "semantic",
+                    status,
+                    subject_key.strip()[:120],
+                    max(1, int(reinforce_count)),
+                    0,
+                    now,
+                    superseded_by,
+                    max(0.0, float(decay_rate)),
                 ),
             )
         row = self._conn.execute("SELECT * FROM memories WHERE id = ?", (cur.lastrowid,)).fetchone()
         return self._row_to_memory(row)
+
+    def get_memory(self, memory_id: int) -> MemoryRecord | None:
+        row = self._conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+        return self._row_to_memory(row) if row else None
 
     def fetch_memories(
         self,
@@ -244,6 +338,7 @@ class MemoryDatabase:
         scopes: tuple[str, ...],
         chat_id: int | None = None,
         limit: int = 200,
+        include_inactive: bool = False,
     ) -> list[MemoryRecord]:
         if not scopes:
             return []
@@ -256,13 +351,110 @@ class MemoryDatabase:
             else:
                 clauses.append("scope = ?")
                 params.append(scope)
-        where = " OR ".join(clauses)
+        where = "(" + " OR ".join(clauses) + ")"
+        if not include_inactive:
+            where += " AND status = 'active'"
         params.append(limit)
         rows = self._conn.execute(
             f"SELECT * FROM memories WHERE {where} ORDER BY id DESC LIMIT ?",
             params,
         ).fetchall()
         return [self._row_to_memory(r) for r in rows]
+
+    def reinforce_memory(
+        self,
+        memory_id: int,
+        *,
+        confidence_boost: float = 0.05,
+        content: str | None = None,
+        topic: str | None = None,
+        subject_key: str | None = None,
+        embedding: list[float] | None = None,
+    ) -> MemoryRecord | None:
+        existing = self.get_memory(memory_id)
+        if existing is None:
+            return None
+        now = _utc_now_iso()
+        next_conf = min(0.98, round(existing.confidence + max(0.0, confidence_boost), 4))
+        next_content = content.strip() if content and content.strip() else existing.content
+        next_topic = topic.strip() if topic and topic.strip() else existing.topic
+        next_subject = (
+            subject_key.strip()[:120]
+            if subject_key and subject_key.strip()
+            else existing.subject_key
+        )
+        next_emb = json.dumps(embedding) if embedding else json.dumps(list(existing.embedding)) if existing.embedding else ""
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE memories
+                SET content = ?,
+                    topic = ?,
+                    subject_key = ?,
+                    confidence = ?,
+                    embedding_json = ?,
+                    reinforce_count = reinforce_count + 1,
+                    updated_at = ?,
+                    last_accessed_at = ?
+                WHERE id = ?
+                """,
+                (
+                    next_content,
+                    next_topic,
+                    next_subject,
+                    next_conf,
+                    next_emb,
+                    now,
+                    now,
+                    memory_id,
+                ),
+            )
+        return self.get_memory(memory_id)
+
+    def mark_memories_status(
+        self,
+        memory_ids: Sequence[int],
+        *,
+        status: str,
+        superseded_by: int | None = None,
+    ) -> int:
+        if status not in {"active", "superseded", "consolidated", "archived"}:
+            raise ValueError(f"Invalid memory status: {status!r}")
+        ids = [int(mid) for mid in memory_ids if int(mid) > 0]
+        if not ids:
+            return 0
+        now = _utc_now_iso()
+        placeholders = ", ".join("?" for _ in ids)
+        with self._conn:
+            cur = self._conn.execute(
+                f"UPDATE memories SET status = ?, superseded_by = ?, updated_at = ? WHERE id IN ({placeholders})",
+                [status, superseded_by, now, *ids],
+            )
+        return cur.rowcount
+
+    def touch_memory(
+        self,
+        memory_id: int,
+        *,
+        updated_at: str | None = None,
+        last_accessed_at: str | None = None,
+        created_at: str | None = None,
+    ) -> MemoryRecord | None:
+        existing = self.get_memory(memory_id)
+        if existing is None:
+            return None
+        with self._conn:
+            self._conn.execute(
+                """
+                UPDATE memories
+                SET created_at = COALESCE(?, created_at),
+                    updated_at = COALESCE(?, updated_at),
+                    last_accessed_at = COALESCE(?, last_accessed_at)
+                WHERE id = ?
+                """,
+                (created_at, updated_at, last_accessed_at, memory_id),
+            )
+        return self.get_memory(memory_id)
 
     def delete_memories_matching(
         self,
@@ -272,7 +464,8 @@ class MemoryDatabase:
     ) -> int:
         like = f"%{query.strip()}%"
         params: list[object] = [like, like]
-        sql = "DELETE FROM memories WHERE (content LIKE ? OR topic LIKE ?)"
+        sql = "DELETE FROM memories WHERE (content LIKE ? OR topic LIKE ? OR subject_key LIKE ?)"
+        params.append(like)
         if scopes:
             placeholders = ", ".join("?" for _ in scopes)
             sql += f" AND scope IN ({placeholders})"
@@ -281,19 +474,103 @@ class MemoryDatabase:
             cur = self._conn.execute(sql, params)
         return cur.rowcount
 
-    def memory_counts_by_scope(self) -> dict[str, int]:
+    def memory_counts_by_scope(self, *, active_only: bool = True) -> dict[str, int]:
         counts = {"personal": 0, "group": 0, "global": 0}
+        where = "WHERE status = 'active'" if active_only else ""
         rows = self._conn.execute(
-            "SELECT scope, COUNT(*) AS cnt FROM memories GROUP BY scope"
+            f"SELECT scope, COUNT(*) AS cnt FROM memories {where} GROUP BY scope"
         ).fetchall()
         for row in rows:
             counts[row["scope"]] = int(row["cnt"])
         return counts
 
+    def lifecycle_stats(self) -> dict[str, int]:
+        stats = {"active": 0, "superseded": 0, "consolidated": 0, "archived": 0, "mounted": 0}
+        rows = self._conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM memories GROUP BY status"
+        ).fetchall()
+        for row in rows:
+            stats[str(row["status"])] = int(row["cnt"])
+        m_row = self._conn.execute("SELECT COUNT(*) AS cnt FROM mounted_contexts").fetchone()
+        stats["mounted"] = int(m_row["cnt"]) if m_row else 0
+        return stats
+
+    def list_memory_history(self, *, limit: int = 10) -> list[MemoryRecord]:
+        rows = self._conn.execute(
+            "SELECT * FROM memories WHERE status != 'active' ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (max(1, int(limit)),),
+        ).fetchall()
+        return [self._row_to_memory(r) for r in rows]
+
+    # -- Mounted Contexts (.mount) -------------------------------------------
+
+    def add_mount(
+        self,
+        *,
+        chat_id: int,
+        source_ref: str,
+        content: str,
+        label: str = "",
+        scope: str = "mounted",
+        memory_id: int | None = None,
+    ) -> MountedContext:
+        now = _utc_now_iso()
+        with self._conn:
+            cur = self._conn.execute(
+                """
+                INSERT INTO mounted_contexts (chat_id, source_ref, label, content, scope, memory_id, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (chat_id, source_ref.strip()[:240], label.strip()[:120], content.strip()[:4000], scope, memory_id, now),
+            )
+        row = self._conn.execute("SELECT * FROM mounted_contexts WHERE id = ?", (cur.lastrowid,)).fetchone()
+        return self._row_to_mount(row)
+
+    def list_mounts(self, chat_id: int, *, include_personal: bool = False) -> list[MountedContext]:
+        if include_personal:
+            rows = self._conn.execute(
+                "SELECT * FROM mounted_contexts WHERE chat_id = ? ORDER BY id ASC",
+                (chat_id,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT * FROM mounted_contexts WHERE chat_id = ? AND scope != 'personal' ORDER BY id ASC",
+                (chat_id,),
+            ).fetchall()
+        return [self._row_to_mount(r) for r in rows]
+
+    def clear_mounts(self, chat_id: int, *, mount_id: int | None = None) -> int:
+        with self._conn:
+            if mount_id is not None:
+                cur = self._conn.execute(
+                    "DELETE FROM mounted_contexts WHERE chat_id = ? AND id = ?",
+                    (chat_id, mount_id),
+                )
+            else:
+                cur = self._conn.execute(
+                    "DELETE FROM mounted_contexts WHERE chat_id = ?",
+                    (chat_id,),
+                )
+        return cur.rowcount
+
+    @staticmethod
+    def _row_to_mount(row: sqlite3.Row) -> MountedContext:
+        return MountedContext(
+            id=row["id"],
+            chat_id=row["chat_id"],
+            source_ref=row["source_ref"],
+            label=row["label"],
+            content=row["content"],
+            scope=row["scope"],
+            memory_id=row["memory_id"],
+            created_at=row["created_at"],
+        )
+
     @staticmethod
     def _row_to_memory(row: sqlite3.Row) -> MemoryRecord:
         raw_emb = row["embedding_json"]
         emb = tuple(float(x) for x in json.loads(raw_emb)) if raw_emb else ()
+        keys = set(row.keys())
         return MemoryRecord(
             id=row["id"],
             scope=row["scope"],
@@ -307,6 +584,14 @@ class MemoryDatabase:
             embedding=emb,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            memory_kind=str(row["memory_kind"]) if "memory_kind" in keys else "semantic",
+            status=str(row["status"]) if "status" in keys else "active",
+            subject_key=str(row["subject_key"]) if "subject_key" in keys else "",
+            reinforce_count=int(row["reinforce_count"]) if "reinforce_count" in keys else 1,
+            access_count=int(row["access_count"]) if "access_count" in keys else 0,
+            last_accessed_at=str(row["last_accessed_at"]) if "last_accessed_at" in keys else "",
+            superseded_by=row["superseded_by"] if "superseded_by" in keys else None,
+            decay_rate=float(row["decay_rate"]) if "decay_rate" in keys else 0.02,
         )
 
     # -- Global Autonomy State ------------------------------------------------

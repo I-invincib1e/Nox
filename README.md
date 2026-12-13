@@ -3,8 +3,9 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![Telethon 1.46+](https://img.shields.io/badge/transport-Telethon%201.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests: 57 passing](https://img.shields.io/badge/tests-57%20passing-brightgreen)](#testing--verification)
+[![Tests: 62 passing](https://img.shields.io/badge/tests-62%20passing-brightgreen)](#testing--verification)
 [![Live Eval: 24/24](https://img.shields.io/badge/live%20eval-24%2F24%20pass-brightgreen)](#evaluation--telemetry)
+[![Lifecycle Eval: 7/7](https://img.shields.io/badge/lifecycle%20eval-7%2F7%20pass-brightgreen)](#evaluation--telemetry)
 
 **NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox)) is a **model-independent architecture and Python runtime for a persistent autonomous AI entity** — separating character ontology, behavioural decision logic, deterministic Python guardrails, and scoped memory from any specific LLM vendor or chat transport.
 
@@ -77,7 +78,7 @@ Quick workflow once online in Saved Messages, an operator DM, or your configured
   - **Group Mode — Active Participant** (`/auto group on`): Per-group async queues evaluate ongoing discussions via **calibrated gating** (anchored discrete `signal_tier` + `social_state` + `addressed_to` + deterministic Python cues and stricter uninvited fallback guards), decide `IGNORE` / `HOLD` (with one-turn 60s reconsideration) / `REPLY` / `REACT`, adapt tone, and record reasoning/model trace for `/auto think`.
   - **Per-Call Token, Latency & Cost Telemetry**: Captures prompt/completion/thought tokens, fallback usage, and reference-rate USD estimates across completions and embeddings into `ai_usage_logs`, surfaced via `/usage` and `/health`.
   - **Deterministic Autonomy Controller**: Python enforces global `ON`/`OFF`, `/auto pause`, quiet hours, per-group enable/mute, optional rate limits/cooldowns, duplicate suppression, and **immediate epoch task cancellation on `/auto off`**.
-- **Layered Memory Isolation (`data/memory.db`)**: Enforces strict boundaries between `personal` (owner-only), `group` (single-chat), and `global` (shared) scopes with provenance, confidence weights, and hybrid semantic + lexical retrieval.
+- **Memory Lifecycle Engine & Scoped Isolation (`data/memory.db`)**: Selective background turn digestion (`AUTO_MEMORY_DIGEST_EVERY`), write-path deduplication/reinforcement (`REINFORCE`), non-destructive conflict supersession (`SUPERSEDES` with audit history), cluster consolidation + temporal decay pruning, `.logc` card mirroring, on-demand `.mount` injection, and strict boundaries across `personal`, `group`, and `global` scopes.
 - **Permissioned Tool Engine**: Level 1–3 `ToolRegistry` enforcing argument schemas, timeouts, output caps, workspace traversal blocks, and SSRF protection outside LLM control.
 - **Rotating UTF-8 Telemetry & Control Channel (`.logc`, `.logs`)**: Scrubs API keys/hashes/sessions across stderr, `data/logs/telebot.log`, and Telegram operational log channels, with live `.logs` inspection/level switching and `.logc verbose` toggling.
 
@@ -125,9 +126,10 @@ Nox/
 │   │   ├── permissions.py               # PermissionLevel (1-3) & workspace path boundary checks
 │   │   └── tool_registry.py             # Schema validation, timeouts, permission & output caps
 │   ├── memory/
-│   │   ├── database.py                  # MemoryDatabase (memories, autonomy_global, group_settings, ai_usage_logs)
-│   │   ├── retrieval.py                 # Hybrid semantic (embeddings) + lexical search & isolation
-│   │   └── manager.py                   # MemoryManager: save, search, forget, stats, JSONL logging
+│   │   ├── database.py                  # MemoryDatabase (memories + lifecycle cols, mounted_contexts, ai_usage_logs)
+│   │   ├── lifecycle.py                 # MemoryLifecycleEngine: extraction, dedup, conflict supersession & consolidation
+│   │   ├── retrieval.py                 # Hybrid semantic + lexical + temporal-decay ranking & isolation
+│   │   └── manager.py                   # MemoryManager: lifecycle-backed save, digest, consolidate, mount, JSONL logs
 │   ├── services/
 │   │   └── ai.py                        # AIService: Gemini (text/multimodal/JSON/embed/fallback) & OpenAI/Ollama
 │   ├── tools/
@@ -146,8 +148,9 @@ Nox/
 │       ├── channels.py                  # .logc (log channel), .logs (log inspector), and .gactive
 │       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
 │       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
-├── evals/                               # Golden evaluation benchmarks (decisions + memory retrieval)
+├── evals/                               # Golden evaluation benchmarks (decisions + retrieval + lifecycle)
 │   ├── group_decisions.json           # 24 multi-turn scenarios (invites, questions, banter, grief, hold)
+│   ├── memory_lifecycle.json          # 7 lifecycle checks (dedup, conflict supersession, isolation, extraction)
 │   └── memory_retrieval.json          # 8 retrieval + scope-isolation test queries
 ├── docs/                                # Architectural & philosophical specs + engineering journal
 │   ├── AWAKENING.md                     # Operator boundary & runtime rollout notes
@@ -167,6 +170,7 @@ Nox/
     ├── test_config.py                   # Settings validation, env overrides, provider defaults
     ├── test_evals_and_gating.py         # SQLite usage accounting, /usage, calibrated gating & eval runner
     ├── test_logging.py                  # Rotating file logs, secret redaction, .logs & .logc verbose tests
+    ├── test_memory_lifecycle.py         # Schema migration, dedup, conflict supersession, decay, consolidation & .mount
     ├── test_plugins.py                  # End-to-end tests for core, afk, forwarding, watch, AI
     ├── test_plugins_loader.py           # Plugin discovery & broken-plugin isolation
     ├── test_storage.py                  # SQLite persistence & deduplication tests
@@ -299,6 +303,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `AUTO_GROUP_COOLDOWN_SECONDS` | `0` | Minimum seconds between autonomous replies in the same group (`0` = no cooldown) |
 | `AUTO_AI_AUTHORIZED_PARTICIPANTS` | `""` | Optional legacy `chat_id:user_id` list (no longer blocks human participants in active groups) |
 | `AUTO_REACTIONS_ENABLED` | `false` | Permit INSTINCT emoji reactions (`👍`, `❤️`, `🔥`, `👏`, `🤔`, `👀`, `⚡`, `🙏`) in authorized groups |
+| `AUTO_MEMORY_DIGEST_EVERY` | `12` | Extract & reconcile durable group memories every `N` buffered turns in background (`0` disables) |
 
 ---
 
@@ -378,8 +383,11 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `/auto limit <N \| off>` | Set default max autonomous replies per hour per group (`0`/`off` for unlimited, or `1`–`1000`) |
 | `/auto quiet <HH:MM> <HH:MM>` | Set 24-hour quiet window (supports overnight wrap-around like `23:00 08:00`) |
 | `/auto quiet off` | Disable quiet hours |
-| `/auto memory status` | Show memory counts (`personal`, `group`, `global`) and DB path |
+| `/auto memory status` | Show active memory counts by scope plus lifecycle totals (`superseded`, `consolidated`, `archived`, `mounted`) |
 | `/auto memory search <query>` | Search memories (includes `personal` only when run in private chat) |
+| `/auto memory digest` | Extract durable memories from recent conversation turns via `MemoryLifecycleEngine` |
+| `/auto memory consolidate` | Consolidate related memories into summaries and archive decayed noise |
+| `/auto memory history [N]` | Inspect superseded, consolidated, and archived revision trail |
 | `/auto memory forget <query>` | Delete matching memories from SQLite |
 | `/auto reset` | Prompt confirmation; run `/auto reset confirm` to reset group/autonomy settings |
 | `/auto help` | Show `/boot` and `/auto` command summary |
@@ -419,7 +427,8 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `.ai [--model <alias\|id>] <prompt>` | Run Private Mode assistant (`AgentCore.run_owner_assistant`); supports replying to text, photos, PDFs, or voice notes and one-off model overrides |
 | `/model [status \| list [filter] \| set <name\|alias> \| fallback <m1,m2\|off>]` | Inspect live available models, switch active Gemini model (persisting to `.env`), or update fallback chain *(owner-only)* |
 | `/usage [24h \| all \| reset]` | Show recorded AI call counts, fallback rate, tokens (in/out/think), average latency, and estimated USD cost *(owner-only)* |
-| `.sum [count=30] [--me]` | Summarize up to 200 recent chat messages (`--me` deletes command and sends privately to Saved Messages; alias: `.summarize`) |
+| `.mount [#id \| t.me/... \| search <q> \| status \| clear]` | Mount a memory, search result, reply, or `.logc` message link into active chat context *(owner-only; private mounts blocked in public groups)* |
+| `.sum [count=30] [--me] [--save]` | Summarize up to 200 recent messages (`--me` private delivery; `--save` persists summary to memory + `.logc`; alias: `.summarize`) |
 | `.draft [instruction] [--me]` | Draft a suggested reply from the last 15 messages (and replied message) |
 | `.autoreply status` | Show configured per-chat and DM auto-reply rules |
 | `.autoreply on \| off [chat]` | Toggle simple conversational auto-reply in current or specified chat |
@@ -439,8 +448,10 @@ All persistent memories live in `data/memory.db` (`MemoryDatabase`) with strict 
 | `group` | Context specific to one `chat_id` | Only that specific group (`chat_id`) |
 | `global` | Public technical/general knowledge shared across chats | Accessible across monitored groups and private mode |
 
-- Every memory stores `source_chat_id`, `source_title`, `topic`, `confidence` (`0.0`–`1.0`), `provenance`, timestamps, and optional dense embeddings.
-- Search ranks candidates using cosine similarity (when Gemini embeddings exist) combined with lexical token overlap and confidence weighting.
+- Every memory stores `source_chat_id`, `source_title`, `topic`, `subject_key`, `memory_kind` (`semantic`, `episodic`, `preference`, `belief`, `summary`), `status` (`active`, `superseded`, `consolidated`, `archived`), `reinforce_count`, `decay_rate`, `confidence` (`0.0`–`1.0`), `provenance`, timestamps, and optional dense embeddings.
+- **Write-path reconciliation (`MemoryLifecycleEngine`)**: Near-exact restatements **reinforce** existing records (`reinforce_count += 1`, boosted confidence), contradictory updates **supersede** the outdated row non-destructively (preserving revision links for `/auto memory history`), and background consolidation merges overlapping episodic clusters while archiving stale low-strength items.
+- **Read-path scoring (`MemoryRetriever`)**: Excludes inactive/superseded rows by default and ranks candidates using hybrid semantic cosine similarity + lexical token overlap + confidence + exponential temporal decay moderated by reinforcement count.
+- **Log-channel mirroring & `.mount`**: Durable extractions and `.sum --save` digests emit structured `NØX // MEMORY #id` cards to `.logc`; `.mount` lets the owner attach `#id` memories or `t.me/...` log cards per chat with strict group vs. personal guardrails.
 
 ---
 
@@ -457,7 +468,7 @@ All AI tool calls pass through `ToolRegistry` (`src/telebot/agent/tool_registry.
   - `webpage_reader` blocks non-HTTP(S) schemes and rejects `localhost`, `.local`, `.internal`, loopback, link-local, and private IP ranges (SSRF protection).
   - `memory_save` rejects `scope="personal"` whenever `is_private_owner=False`.
   - Every tool executes under `asyncio.wait_for(..., timeout=...)` and truncates output to `max_output_chars`.
-  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/usage`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
+  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/usage`, `/mount`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
 
 ---
 
@@ -501,11 +512,11 @@ PYTHONPATH=src .venv/bin/python -m telebot.evals
 $env:PYTHONPATH = "src"; .venv\Scripts\python.exe -m telebot.evals
 ```
 
-*(Supports `--decisions-only`, `--retrieval-only`, `--lexical-only`, `--model <alias|id>`, `--json`, and `--fail-under <0.0-1.0>`.)*
+*(Supports `--decisions-only`, `--retrieval-only`, `--lifecycle-only`, `--lexical-only`, `--model <alias|id>`, `--json`, and `--fail-under <0.0-1.0>`.)*
 
-### Latest Measured Live Run (`gemini-3.5-flash-lite` + automatic fallback)
+### Latest Measured Live Runs (`gemini-3.5-flash-lite`)
 
-Measured directly against the live Gemini API (`provider=gemini`, primary `gemini-3.5-flash-lite`, embeddings `gemini-embedding-001`; 6 of 24 decision requests hit live HTTP `429` rate limits and automatically switched to `gemini-3.1-flash-lite` mid-run):
+**1. Decision & Retrieval Run** (`provider=gemini`, primary `gemini-3.5-flash-lite`, embeddings `gemini-embedding-001`; 6 of 24 decision requests hit live HTTP `429` rate limits and automatically switched to `gemini-3.1-flash-lite` mid-run):
 
 | Metric | Measured Result | Scope / Notes |
 |---|---|---|
@@ -520,6 +531,13 @@ Measured directly against the live Gemini API (`provider=gemini`, primary `gemin
 | **Memory isolation violations** | **`0`** | Cross-group (`group`) & private (`personal`) boundary leakage tests |
 | **Retrieval latency (p50 / p95)** | **`477.3 ms` / `504.0 ms`** | Includes live query embedding call per search |
 | **Token & cost accounting** | **`40` calls / `21,703` tokens (`$0.002904` est.)** | `19,256` in / `2,447` out / `0` think across 24 completions; 16 `embedContent` calls lacked API `usageMetadata` (honestly left unpriced) |
+
+**2. Memory Lifecycle Run (`--lifecycle-only`)** (`gemini-3.5-flash-lite` + `gemini-embedding-001`):
+
+| Metric | Measured Result | Scope / Notes |
+|---|---|---|
+| **Lifecycle suite total** | **7 / 7 (`100.0%`)** | `dedup_deploy_paraphrase` -> `reinforced`; `conflict_deploy_moved_day` & `conflict_framework_migration` -> `superseded` (clean active recall); cross-group `subject_key` isolation -> `added`; banter & injection filtered (`0` calls); architecture turn extraction -> `2` items |
+| **Telemetry** | **`18` calls (`0` failed) / `1,573` tokens (`$0.000282` est.)** | `1,157` in / `416` out across 4 LLM calls; 14 `embedContent` calls omitted `usageMetadata` |
 
 ---
 
@@ -545,6 +563,7 @@ Test coverage spans:
 - Gemini/OpenAI/Ollama adapters, multimodal `inlineData`, embeddings, and `health_check()` (`tests/test_ai_service.py`, `tests/test_agent_autonomy.py`)
 - `/boot` 4-stage sequence + plain Braille emblem, `/auto` controls, quiet hours, `/auto off` immediate cancellation, shutdown state preservation, tool permissions, and workspace/SSRF guards (`tests/test_agent_autonomy.py`)
 - Calibrated gating, fallback drift guard, SQLite `ai_usage_logs` aggregation, `/usage`, and offline eval suite execution (`tests/test_evals_and_gating.py`, `tests/test_ai_service.py`)
+- Memory lifecycle schema migration, deduplication/reinforcement, non-destructive conflict supersession, exponential temporal decay, cluster consolidation, `.sum --save`, `.mount`, and `/auto memory` controls (`tests/test_memory_lifecycle.py`)
 - Channel/supergroup authorization, `.logc`, `.logs`, `.gactive`, and rotating UTF-8 secret-redacting logging (`tests/test_channels.py`, `tests/test_logging.py`)
 - Core, AFK, forwarding, archiving, keyword watch, and AI assistant plugins (`tests/test_plugins.py`, `tests/test_utils.py`)
 

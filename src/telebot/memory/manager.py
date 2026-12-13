@@ -5,10 +5,16 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
-from telebot.memory.database import MemoryDatabase, MemoryRecord
+from telebot.memory.database import MemoryDatabase, MemoryRecord, MountedContext
+from telebot.memory.lifecycle import (
+    ConsolidationReport,
+    MemoryLifecycleEngine,
+    MemoryWriteResult,
+)
 from telebot.memory.retrieval import MemoryRetriever, ScoredMemory
 from telebot.services.ai import AIService
 
@@ -28,11 +34,60 @@ class MemoryManager:
         self.db = db
         self.ai = ai
         self.retriever = MemoryRetriever(db, ai)
+        self.lifecycle = MemoryLifecycleEngine(db, ai=ai)
         self.conversations_dir = Path(conversations_dir)
 
     def update_ai(self, ai: AIService | None) -> None:
         self.ai = ai
         self.retriever = MemoryRetriever(self.db, ai)
+        self.lifecycle.update_ai(ai)
+
+    async def save_with_lifecycle(
+        self,
+        *,
+        scope: str,
+        content: str,
+        chat_id: int | None = None,
+        source_chat_id: int | None = None,
+        source_title: str = "",
+        topic: str = "",
+        confidence: float = 0.7,
+        provenance: str = "",
+        memory_kind: str = "semantic",
+        subject_key: str = "",
+        decay_tier: str = "standard",
+        compute_embedding: bool = True,
+        dedup: bool = True,
+    ) -> MemoryWriteResult:
+        """Persist or reconcile a memory item through deduplication and conflict resolution."""
+        result = await self.lifecycle.reconcile_and_save(
+            scope=scope,
+            content=content,
+            chat_id=chat_id,
+            source_chat_id=source_chat_id,
+            source_title=source_title,
+            topic=topic,
+            confidence=confidence,
+            provenance=provenance,
+            memory_kind=memory_kind,
+            subject_key=subject_key,
+            decay_tier=decay_tier,
+            compute_embedding=compute_embedding,
+            dedup=dedup,
+        )
+        if result.record is not None:
+            rec = result.record
+            logger.info(
+                "Memory %s | id=#%d | scope=%s | chat=%s | topic=%r | conf=%.2f | x%d",
+                result.action,
+                rec.id,
+                rec.scope,
+                rec.chat_id,
+                rec.topic,
+                rec.confidence,
+                rec.reinforce_count,
+            )
+        return result
 
     async def save(
         self,
@@ -45,13 +100,14 @@ class MemoryManager:
         topic: str = "",
         confidence: float = 0.7,
         provenance: str = "",
+        memory_kind: str = "semantic",
+        subject_key: str = "",
+        decay_tier: str = "standard",
         compute_embedding: bool = True,
+        dedup: bool = True,
     ) -> MemoryRecord:
-        """Persist a new memory record with provenance, confidence, and optional embedding."""
-        embedding: list[float] | None = None
-        if compute_embedding and self.ai is not None:
-            embedding = await self.ai.embed(f"{topic}: {content}" if topic else content)
-        rec = self.db.insert_memory(
+        """Save memory (deduplicating/reconciling when dedup=True) and return the resulting record."""
+        result = await self.save_with_lifecycle(
             scope=scope,
             content=content,
             chat_id=chat_id,
@@ -60,17 +116,58 @@ class MemoryManager:
             topic=topic,
             confidence=confidence,
             provenance=provenance,
-            embedding=embedding,
+            memory_kind=memory_kind,
+            subject_key=subject_key,
+            decay_tier=decay_tier,
+            compute_embedding=compute_embedding,
+            dedup=dedup,
+        )
+        if result.record is None:
+            raise ValueError(f"Rejected memory save ({result.reason}).")
+        return result.record
+
+    async def digest_turns(
+        self,
+        turns: Sequence[str],
+        *,
+        scope: str,
+        chat_id: int | None,
+        chat_title: str = "",
+        provenance: str = "auto_digest",
+    ) -> list[MemoryWriteResult]:
+        """Extract and reconcile durable memories from conversation turns."""
+        return await self.lifecycle.digest_turns(
+            turns,
+            scope=scope,
+            chat_id=chat_id,
+            chat_title=chat_title,
+            provenance=provenance,
+        )
+
+    async def consolidate(
+        self,
+        *,
+        scope: str,
+        chat_id: int | None = None,
+        min_cluster_size: int = 3,
+        archive_after_days: float = 45.0,
+    ) -> ConsolidationReport:
+        """Consolidate related active memories and archive severely decayed items."""
+        report = await self.lifecycle.consolidate(
+            scope=scope,
+            chat_id=chat_id,
+            min_cluster_size=min_cluster_size,
+            archive_after_days=archive_after_days,
         )
         logger.info(
-            "Memory saved | id=#%d | scope=%s | chat=%s | topic=%r | embedded=%s",
-            rec.id,
-            rec.scope,
-            rec.chat_id,
-            rec.topic,
-            bool(embedding),
+            "Memory consolidation | scope=%s | chat=%s | clusters=%d | consolidated=%d | archived=%d",
+            scope,
+            chat_id,
+            report.clusters_merged,
+            report.records_consolidated,
+            report.records_archived,
         )
-        return rec
+        return report
 
     async def search(
         self,
@@ -106,7 +203,38 @@ class MemoryManager:
         return deleted
 
     def stats(self) -> dict[str, int]:
-        return self.db.memory_counts_by_scope()
+        return self.db.memory_counts_by_scope(active_only=True)
+
+    def lifecycle_stats(self) -> dict[str, int]:
+        return self.db.lifecycle_stats()
+
+    def list_history(self, *, limit: int = 10) -> list[MemoryRecord]:
+        return self.db.list_memory_history(limit=limit)
+
+    def add_mount(
+        self,
+        *,
+        chat_id: int,
+        source_ref: str,
+        content: str,
+        label: str = "",
+        scope: str = "mounted",
+        memory_id: int | None = None,
+    ) -> MountedContext:
+        return self.db.add_mount(
+            chat_id=chat_id,
+            source_ref=source_ref,
+            content=content,
+            label=label,
+            scope=scope,
+            memory_id=memory_id,
+        )
+
+    def list_mounts(self, chat_id: int, *, include_personal: bool = False) -> list[MountedContext]:
+        return self.db.list_mounts(chat_id, include_personal=include_personal)
+
+    def clear_mounts(self, chat_id: int, *, mount_id: int | None = None) -> int:
+        return self.db.clear_mounts(chat_id, mount_id=mount_id)
 
     def record_turn(
         self,

@@ -293,6 +293,7 @@ class Settings:
     auto_global_hourly_limit: int = 0
     auto_group_cooldown_seconds: int = 0
     auto_reactions_enabled: bool = False
+    auto_memory_digest_every: int = 12
     auto_ai_authorized_participants: frozenset[tuple[int, int]] = frozenset()
 
     @property
@@ -422,6 +423,12 @@ class Settings:
             ),
             auto_reactions_enabled=_parse_bool(
                 merged.get("AUTO_REACTIONS_ENABLED"), False, "AUTO_REACTIONS_ENABLED"
+            ),
+            auto_memory_digest_every=_parse_int(
+                merged.get("AUTO_MEMORY_DIGEST_EVERY"),
+                12,
+                "AUTO_MEMORY_DIGEST_EVERY",
+                min_value=0,
             ),
             auto_ai_authorized_participants=_parse_participant_pairs(
                 merged.get("AUTO_AI_AUTHORIZED_PARTICIPANTS")
