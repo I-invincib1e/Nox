@@ -1,20 +1,31 @@
-# NØX — Modular Telegram Userbot & Autonomous AI Companion
+# NØX — Model-Independent Autonomous AI Architecture
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
-[![Telethon 1.46+](https://img.shields.io/badge/telethon-1.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
+[![Telethon 1.46+](https://img.shields.io/badge/transport-Telethon%201.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Tests: 52 passing](https://img.shields.io/badge/tests-52%20passing-brightgreen)](#testing--verification)
 
-**NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox), implemented in the `telebot` package) is a modular Telegram MTProto userbot built with **Python** (`>=3.11`, verified on `3.14.0`) and **Telethon** (`>=1.46.0`). It runs on your Telegram account with interactive terminal login, SQLite persistence, auto-discovered plugins, message forwarding/archiving, keyword monitoring, secret-redacting rotating logs, and a model-independent **Autonomous AI Companion** powered by **Google Gemini** (or OpenAI-compatible / local Ollama endpoints).
+**NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox)) is a **model-independent architecture and Python runtime for a persistent autonomous AI entity** — separating character ontology, behavioural decision logic, deterministic Python guardrails, and scoped memory from any specific LLM vendor or chat transport.
+
+Telegram (via **Telethon MTProto**) is currently implemented as NØX's live perception and transport layer, alongside multi-provider LLM adapters (**Google Gemini**, **OpenAI-compatible**, **local Ollama**), hybrid SQLite/semantic memory, permissioned tools, and secret-redacting telemetry.
+
+### Core Architectural Layers
+
+| Layer | Responsibility | Source of Truth |
+|---|---|---|
+| **1. Character & Philosophy** | Model-agnostic ontology, epistemology, compatibilist autonomy, Parfitian memory continuity, and fixed vs. evolving beliefs | [`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md) |
+| **2. Behavioural Architecture** | Conversation framing, turn-taking, social/emotional calibration, and provider-independent decision contracts | [`docs/BEHAVIOURAL_ARCHITECTURE.md`](docs/BEHAVIOURAL_ARCHITECTURE.md) |
+| **3. Deterministic Control & Safety** | Python-enforced `IGNORE`/`HOLD`/`REPLY`/`REACT` gating, epoch task cancellation, tool tiers (Levels 1–3), SSRF/workspace guards, and `personal`/`group`/`global` isolation | `src/telebot/agent/` |
+| **4. Runtime, Memory & Transport** | Multi-provider LLM client with live fallback chains, SQLite + embedding retrieval, rotating UTF-8 redacted logs, and Telethon plugin runtime | `src/telebot/` (`services/`, `memory/`, `plugins/`) |
 
 ---
 
 ## Table of Contents
 
 1. [Demo & Visual Showcase](#demo--visual-showcase)
-2. [Features Overview](#features-overview)
-3. [Project Architecture](#project-architecture)
-4. [Autonomous Message Pipeline](#autonomous-message-pipeline)
+2. [Architecture Pillars & Capabilities](#features-overview)
+3. [Repository Layout](#project-architecture)
+4. [Autonomous Decision Pipeline](#autonomous-message-pipeline)
 5. [Installation & First Login](#installation--first-login)
 6. [Environment Variables Reference](#environment-variables-reference)
 7. [AI Provider Configuration](#ai-provider-configuration)
@@ -56,21 +67,22 @@ Quick workflow once online in Saved Messages, an operator DM, or your configured
 
 ## Features Overview
 
-- **Dual-Prefix Command Dispatcher (`.` and `/`)**: Runs owner commands from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup using `.` or `/` prefixes (`COMMAND_PREFIXES=.,/`), with `owner_only=True` isolation for sensitive controls (`/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`).
-- **Rotating UTF-8 Logging & Operational Log Channel (`.logc`, `.logs`)**: Redacts API keys/hashes/sessions automatically across stderr, `data/logs/telebot.log`, and Telegram log-channel telemetry, with live `.logs` tailing/level control and `.logc verbose` toggling.
-- **Dynamic Plugin Loader**: Automatically discovers and initializes all modules in `src/telebot/plugins/` at startup via `setup(ctx)` with per-plugin error isolation.
-- **Autonomous AI Companion (`/boot`, `/auto`)**:
-  - **Private Mode** (`.ai` / `/ai`): Personal assistant with access to `personal` + `global` long-term memory, workspace files, web search, notes, and multimodal attachments (images, PDFs, voice/audio, code/text files).
-  - **Group Mode — Active Participant** (`/auto group on`): Per-group async queues evaluate ongoing discussions, retrieve group + shared global knowledge, decide whether a response adds value, adapt tone (`casual`, `technical`, `educational`, `research`, `humorous`, `professional`), and record decision reasoning for `/auto think`.
-  - **Model-Independent Autonomy Controller**: Enforces global `ON`/`OFF`, `/auto pause`, quiet hours, per-group enable/mute, per-group & global hourly rate limits, cooldowns, duplicate suppression, and **immediate task/epoch cancellation on `/auto off`**.
-- **Layered Memory System (`data/memory.db`)**: Separates `personal`, `group`, and `global` shared memories with provenance, timestamps, confidence scores, and hybrid semantic + lexical search.
-- **Permissioned Tool System**: Level 1–3 tool registry validating schemas, timeouts, output caps, workspace boundaries, and public URL SSRF rules.
-- **Core Utilities & AFK**: `.ping`, `.alive`, `.help`, `.id`, `.afk`, and `.unafk` (with per-chat cooldown and optional auto-clear on outgoing non-command messages).
-- **Forwarding, Monitoring & Auto-Archiving**:
-  - `.fwd`: Forward messages between chats with substring or `re:` regex filters, anti-loop protection, and fallback attribution copy when forwarding is restricted.
-  - `.archive`: Mirror messages to Saved Messages (`me`), another chat, or local SQLite storage with `.archive search <query>`.
-  - `.watch`: Monitor incoming messages across all chats or a specific chat by keyword or `--regex` and send jump-link alerts.
-- **On-Demand Chat Utilities**: `.sum` / `.summarize` (with `--me` stealth delivery), `.draft` (with `--me`), and `.autoreply` (opt-in per chat or private DMs).
+### AI Core & Control Architecture
+- **Model-Independent Identity & Behaviour**: Core psychology ([`CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md)) and behavioural turn-taking/calibration specs ([`BEHAVIOURAL_ARCHITECTURE.md`](docs/BEHAVIOURAL_ARCHITECTURE.md)) are decoupled from Gemini, OpenAI, or Ollama prompt quirks.
+- **Guarded `INSTINCT` Autonomous Loop (`/boot`, `/auto`)**:
+  - **Private Mode** (`.ai` / `/ai`): Direct operator assistant with `personal` + `global` memory, workspace files, web search, notes, and multimodal attachments (images, PDFs, audio, code/text).
+  - **Group Mode — Active Participant** (`/auto group on`): Per-group async queues evaluate ongoing discussions, decide `IGNORE` / `HOLD` (with one-turn 60s reconsideration) / `REPLY` / `REACT`, adapt tone, and record reasoning for `/auto think`.
+  - **Deterministic Autonomy Controller**: Python enforces global `ON`/`OFF`, `/auto pause`, quiet hours, per-group enable/mute, optional rate limits/cooldowns, duplicate suppression, and **immediate epoch task cancellation on `/auto off`**.
+- **Layered Memory Isolation (`data/memory.db`)**: Enforces strict boundaries between `personal` (owner-only), `group` (single-chat), and `global` (shared) scopes with provenance, confidence weights, and hybrid semantic + lexical retrieval.
+- **Permissioned Tool Engine**: Level 1–3 `ToolRegistry` enforcing argument schemas, timeouts, output caps, workspace traversal blocks, and SSRF protection outside LLM control.
+- **Rotating UTF-8 Telemetry & Control Channel (`.logc`, `.logs`)**: Scrubs API keys/hashes/sessions across stderr, `data/logs/telebot.log`, and Telegram operational log channels, with live `.logs` inspection/level switching and `.logc verbose` toggling.
+
+### Transport Adapter & Operational Plugins (Telegram / Telethon)
+- **Control-Plane Command Dispatcher (`.` and `/`)**: Accepts operator commands from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup with `owner_only=True` isolation for runtime controls (`/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`).
+- **Dynamic Plugin Loader**: Auto-discovers modules in `src/telebot/plugins/` at startup via `setup(ctx)` with per-plugin error isolation.
+- **Core Utilities & AFK**: `.ping`, `.alive`, `.help`, `.id`, `.afk`, and `.unafk` (with per-chat cooldown and optional auto-clear).
+- **Forwarding, Monitoring & Auto-Archiving**: `.fwd` (substring or `re:` regex rules + anti-loop protection), `.archive` (`me`, target chat, or local SQLite search), and `.watch` keyword/regex alerts.
+- **On-Demand Chat Utilities**: `.sum` / `.summarize` (`--me` stealth delivery), `.draft` (`--me`), and `.autoreply` (DMs and non-autonomous chats).
 
 ---
 
@@ -129,7 +141,13 @@ Nox/
 │       ├── channels.py                  # .logc (log channel), .logs (log inspector), and .gactive
 │       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
 │       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
-├── docs/                                # AWAKENING, INSTINCT, ANIMATIONS, CORE_PSYCHOLOGY_AND_PHILOSOPHY, JOURNAL
+├── docs/                                # Architectural & philosophical specs + engineering journal
+│   ├── AWAKENING.md                     # Operator boundary & runtime rollout notes
+│   ├── INSTINCT.md                      # Guarded action selection & test notes
+│   ├── ANIMATIONS.md                    # Finite FloodWait-safe terminal renderer notes
+│   ├── CORE_PSYCHOLOGY_AND_PHILOSOPHY.md # Model-independent ontology, ethics & beliefs v1.0
+│   ├── BEHAVIOURAL_ARCHITECTURE.md      # Conversation intelligence, turn-taking & decision model v1.0
+│   ├── JOURNAL.md                       # Chronological build log, pivots & unresolved constraints
 │   └── assets/                          # README SVG visual previews (boot/health, pipeline/logs)
 └── tests/
     ├── test_actions.py                  # INSTINCT action parser & reaction allowlist tests
@@ -313,7 +331,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 
 ## System Prompt & Operating Modes
 
-Your agent identity lives in [`prompts/system_prompt.md`](prompts/system_prompt.md) (loaded via `AI_SYSTEM_PROMPT_FILE`), backed by the deeper character specification in [`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md). You can edit `prompts/system_prompt.md` at any time and run `/boot` in Telegram to hot-reload it live without restarting the process.
+Your agent identity lives in [`prompts/system_prompt.md`](prompts/system_prompt.md) (loaded via `AI_SYSTEM_PROMPT_FILE`), backed by the deeper character specification in [`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md) and the behavioural runtime specification in [`docs/BEHAVIOURAL_ARCHITECTURE.md`](docs/BEHAVIOURAL_ARCHITECTURE.md). You can edit `prompts/system_prompt.md` at any time and run `/boot` in Telegram to hot-reload it live without restarting the process.
 
 - **Private Mode** (`.ai` / `/ai` invoked by you): Receives `personal` + `global` memories and workspace/web tools (`is_private_owner=True`).
 - **Group Mode** (`/auto group on`): Operates as an **Active Participant** with strict isolation (`is_private_owner=False`), retrieving only that group's memory and shared `global` knowledge.
@@ -492,4 +510,4 @@ Test coverage spans:
 
 ## License
 
-Released under the [MIT License](LICENSE). See [docs/JOURNAL.md](docs/JOURNAL.md) for the engineering timeline and [docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md) for NØX's model-independent character specification.
+Released under the [MIT License](LICENSE). See [docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md), [docs/BEHAVIOURAL_ARCHITECTURE.md](docs/BEHAVIOURAL_ARCHITECTURE.md), and [docs/JOURNAL.md](docs/JOURNAL.md) for the full design specifications and build timeline.

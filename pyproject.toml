@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nox"
 version = "0.1.0"
-description = "NØX — Modular Telethon userbot & model-independent autonomous AI companion with guarded INSTINCT decisions, layered memory, and operational logging."
+description = "NØX — Model-independent autonomous AI entity architecture & runtime with deterministic safety guards, layered memory, behavioural INSTINCT evaluation, and a Telethon Telegram transport adapter."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.11"

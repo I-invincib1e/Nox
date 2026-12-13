@@ -50,6 +50,9 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
   - Authored NØX's model-independent philosophical and psychological specification (ontology, epistemology, compatibilist autonomy, Parfitian memory continuity, fixed vs. evolving beliefs, and sample dialogues) without rewriting runtime prompts prematurely.
 - **Repository Presentation, License & Cross-Platform Onboarding (`README.md`, `LICENSE`, `pyproject.toml`, `docs/assets/`):**
   - Aligned repository branding with **NØX** (`I-invincib1e/Nox`), added the MIT `LICENSE` + package metadata (`nox` / `telebot` scripts), added pure-SVG `/boot`, `/health`, and live log-pipeline showcase cards under `docs/assets/`, and added Linux/macOS (`bash`/`zsh`) setup alongside Windows PowerShell.
+- **Behavioural Architecture v1.0 & AI-System Positioning (`docs/BEHAVIOURAL_ARCHITECTURE.md`, `README.md`, `pyproject.toml`):**
+  - Authored NØX's model-independent behavioural specification covering codebase audit (`[IMPLEMENTED]` / `[PARTIAL]` / `[MISSING]`), conversation framing, turn-taking, social/emotional calibration, deterministic Python vs. LLM boundaries, and cross-model decision contracts.
+  - Reframed repository documentation to accurately present NØX as a layered, model-independent autonomous AI entity architecture whose current live transport happens to be Telegram MTProto via Telethon.
 
 ---
 
