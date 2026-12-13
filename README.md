@@ -1,25 +1,56 @@
-# Telebot — Modular Telegram Userbot & Autonomous AI Companion
+# NØX — Modular Telegram Userbot & Autonomous AI Companion
 
-A modular Telegram MTProto userbot built with **Python** (`>=3.11`, verified on `3.14.0`) and **Telethon** (`>=1.46.0`). It runs on your personal Telegram account with interactive terminal login, SQLite persistence, auto-discovered plugins, message forwarding/archiving, keyword monitoring, and a model-independent **Autonomous AI Companion** powered by **Google Gemini** (or OpenAI-compatible / local Ollama endpoints).
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
+[![Telethon 1.46+](https://img.shields.io/badge/telethon-1.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Tests: 52 passing](https://img.shields.io/badge/tests-52%20passing-brightgreen)](#testing--verification)
+
+**NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox), implemented in the `telebot` package) is a modular Telegram MTProto userbot built with **Python** (`>=3.11`, verified on `3.14.0`) and **Telethon** (`>=1.46.0`). It runs on your Telegram account with interactive terminal login, SQLite persistence, auto-discovered plugins, message forwarding/archiving, keyword monitoring, secret-redacting rotating logs, and a model-independent **Autonomous AI Companion** powered by **Google Gemini** (or OpenAI-compatible / local Ollama endpoints).
 
 ---
 
 ## Table of Contents
 
-1. [Features Overview](#features-overview)
-2. [Project Architecture](#project-architecture)
-3. [Autonomous Message Pipeline](#autonomous-message-pipeline)
-4. [Installation & First Login](#installation--first-login)
-5. [Environment Variables Reference](#environment-variables-reference)
-6. [AI Provider Configuration](#ai-provider-configuration)
-7. [System Prompt & Operating Modes](#system-prompt--operating-modes)
-8. [The `/boot` Sequence](#the-boot-sequence)
-9. [Complete Command Reference](#complete-command-reference)
-10. [Layered Memory & Privacy Boundaries](#layered-memory--privacy-boundaries)
-11. [Tool Registry, Permissions & Security](#tool-registry-permissions--security)
-12. [Writing Custom Plugins](#writing-custom-plugins)
-13. [Testing & Verification](#testing--verification)
-14. [Operational Safety Notes](#operational-safety-notes)
+1. [Demo & Visual Showcase](#demo--visual-showcase)
+2. [Features Overview](#features-overview)
+3. [Project Architecture](#project-architecture)
+4. [Autonomous Message Pipeline](#autonomous-message-pipeline)
+5. [Installation & First Login](#installation--first-login)
+6. [Environment Variables Reference](#environment-variables-reference)
+7. [AI Provider Configuration](#ai-provider-configuration)
+8. [System Prompt & Operating Modes](#system-prompt--operating-modes)
+9. [The `/boot` Sequence](#the-boot-sequence)
+10. [Complete Command Reference](#complete-command-reference)
+11. [Layered Memory & Privacy Boundaries](#layered-memory--privacy-boundaries)
+12. [Tool Registry, Permissions & Security](#tool-registry-permissions--security)
+13. [Writing Custom Plugins](#writing-custom-plugins)
+14. [Testing & Verification](#testing--verification)
+15. [Operational Safety Notes](#operational-safety-notes)
+16. [License](#license)
+
+---
+
+## Demo & Visual Showcase
+
+### `/boot` Sequence & `/health` Vital Signs
+
+![NØX /boot and /health Vital Signs](docs/assets/nox-boot-and-health.svg)
+
+### Live Pipeline, INSTINCT Decisions & Rotating Logs
+
+![NØX Live Pipeline and Logs](docs/assets/nox-pipeline-and-logs.svg)
+
+Quick workflow once online in Saved Messages, an operator DM, or your configured `.logc` channel:
+
+```text
+.logc here              # Bind operational log channel (supports channels & supergroups)
+/boot                   # Hot-reload .env + prompt, verify DB/AI, render Braille emblem
+/health                 # Run 3-frame radar sweep + verified runtime telemetry
+.gactive -1001234567890 # Activate a group for autonomous INSTINCT evaluation
+/auto on                # Enable global autonomy (/auto off cancels pending tasks instantly)
+/auto think             # Inspect score, action, style, tools & reasoning of latest turn
+.logs 25                # Tail data/logs/telebot.log (secrets automatically scrubbed)
+```
 
 ---
 
@@ -46,9 +77,10 @@ A modular Telegram MTProto userbot built with **Python** (`>=3.11`, verified on 
 ## Project Architecture
 
 ```text
-Telebot/
+Nox/
+├── LICENSE                              # MIT License
 ├── main.py                              # CLI entrypoint (`python main.py`), adds src/ to sys.path
-├── pyproject.toml                       # Package metadata and pytest/asyncio config
+├── pyproject.toml                       # Package metadata (`nox` / `telebot`) and pytest/asyncio config
 ├── requirements.txt                     # Runtime dependencies (telethon, python-dotenv, httpx)
 ├── .env.example                         # Environment template
 ├── .env                                 # Local secrets & config (gitignored)
@@ -98,6 +130,7 @@ Telebot/
 │       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
 │       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
 ├── docs/                                # AWAKENING, INSTINCT, ANIMATIONS, CORE_PSYCHOLOGY_AND_PHILOSOPHY, JOURNAL
+│   └── assets/                          # README SVG visual previews (boot/health, pipeline/logs)
 └── tests/
     ├── test_actions.py                  # INSTINCT action parser & reaction allowlist tests
     ├── test_agent_autonomy.py           # /boot, /auto, /model, memory boundaries, tool guards
@@ -133,32 +166,61 @@ Every eligible incoming group message flows asynchronously through `AgentCore` (
 
 ## Installation & First Login
 
-### 1. Get Telegram API Credentials
-1. Sign in at [https://my.telegram.org](https://my.telegram.org).
-2. Open **API development tools** and create an app to obtain your `API_ID` and `API_HASH`.
+### 1. Clone & Get Telegram API Credentials
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/I-invincib1e/Nox.git
+   cd Nox
+   ```
+2. Sign in at [https://my.telegram.org](https://my.telegram.org) and open **API development tools** to obtain your `API_ID` and `API_HASH`.
 
 ### 2. Set Up Virtual Environment & Dependencies
+
+**Linux / macOS (`bash` / `zsh`):**
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+**Windows (`PowerShell`):**
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
+
 *(For running tests as well: `pip install -e ".[dev]"`.)*
 
 ### 3. Configure `.env`
+
+**Linux / macOS:**
+```bash
+cp .env.example .env
+```
+
+**Windows (`PowerShell`):**
 ```powershell
 Copy-Item .env.example .env
 ```
+
 Edit `.env` and fill in at minimum:
 - `API_ID` and `API_HASH`
 - `AI_API_KEY` (for Gemini or OpenAI-compatible providers; omit for local Ollama)
 - Optionally `PHONE_NUMBER` (e.g. `+15551234567`)
 
 ### 4. Start & Authenticate
-Run directly in your own PowerShell or VS Code terminal:
+
+**Linux / macOS:**
+```bash
+.venv/bin/python main.py
+```
+
+**Windows (`PowerShell`):**
 ```powershell
 .venv\Scripts\python.exe main.py
 ```
+
 On first run, Telethon prompts in the terminal for:
 1. Phone number (if `PHONE_NUMBER` is blank)
 2. Verification code sent to your Telegram app/SMS
@@ -220,8 +282,8 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
   AI_PROVIDER=gemini
   AI_API_KEY=your_gemini_api_key
   AI_BASE_URL=https://generativelanguage.googleapis.com/v1beta
-  AI_MODEL=gemini-2.5-flash
-  AI_FALLBACK_MODELS=gemini-3.8-flash,gemini-3.5-flash,gemini-2.5-flash-lite
+  AI_MODEL=gemini-3.5-flash-lite
+  AI_FALLBACK_MODELS=gemini-3.1-flash-lite,gemini-flash-lite-latest,gemini-3.5-flash
   AI_EMBEDDING_MODEL=gemini-embedding-001
   ```
   Supports text, structured JSON decisions (`responseMimeType`), multimodal `inlineData` (images, PDFs, audio), live model discovery & hot-switching (`/model`), automatic retry across fallback models on rate-limit/transient errors, and embeddings (`gemini-embedding-001`, `gemini-embedding-2`).
@@ -251,7 +313,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 
 ## System Prompt & Operating Modes
 
-Your agent identity lives in [`prompts/system_prompt.md`](prompts/system_prompt.md) (loaded via `AI_SYSTEM_PROMPT_FILE`). You can edit that file at any time and run `/boot` in Telegram to hot-reload it live without restarting the process.
+Your agent identity lives in [`prompts/system_prompt.md`](prompts/system_prompt.md) (loaded via `AI_SYSTEM_PROMPT_FILE`), backed by the deeper character specification in [`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md). You can edit `prompts/system_prompt.md` at any time and run `/boot` in Telegram to hot-reload it live without restarting the process.
 
 - **Private Mode** (`.ai` / `/ai` invoked by you): Receives `personal` + `global` memories and workspace/web tools (`is_private_owner=True`).
 - **Group Mode** (`/auto group on`): Operates as an **Active Participant** with strict isolation (`is_private_owner=False`), retrieving only that group's memory and shared `global` knowledge.
@@ -399,6 +461,12 @@ def setup(ctx: BotContext) -> None:
 
 Run the full automated unit and integration suite (using mocked Telethon clients/events and `httpx.MockTransport`):
 
+**Linux / macOS:**
+```bash
+.venv/bin/python -m pytest -v
+```
+
+**Windows (`PowerShell`):**
 ```powershell
 .venv\Scripts\python.exe -m pytest -v
 ```
@@ -419,3 +487,9 @@ Test coverage spans:
 
 - Telegram strictly limits automated messaging on user accounts. Keep per-group opt-in (`/auto group on` or `.gactive`) active only in intended groups, and set `/auto limit <N>` or `AUTO_GROUP_COOLDOWN_SECONDS` / `AFK_COOLDOWN_SECONDS` as needed for busy rooms.
 - Never commit `.env`, `data/*.session`, `data/*.db`, or `data/logs/*.log` files to version control; all are excluded in `.gitignore`.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE). See [docs/JOURNAL.md](docs/JOURNAL.md) for the engineering timeline and [docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md) for NØX's model-independent character specification.

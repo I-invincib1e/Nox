@@ -48,6 +48,8 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
   - Probed live model endpoints and moved active/default fallback models to `gemini-3.5-flash-lite` (`~830ms` JSON evaluation latency), `gemini-3.1-flash-lite`, and `gemini-flash-lite-latest`, immediately unlocking responsive live group participation.
 - **Core Psychology & Philosophy v1.0 (`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`):**
   - Authored NØX's model-independent philosophical and psychological specification (ontology, epistemology, compatibilist autonomy, Parfitian memory continuity, fixed vs. evolving beliefs, and sample dialogues) without rewriting runtime prompts prematurely.
+- **Repository Presentation, License & Cross-Platform Onboarding (`README.md`, `LICENSE`, `pyproject.toml`, `docs/assets/`):**
+  - Aligned repository branding with **NØX** (`I-invincib1e/Nox`), added the MIT `LICENSE` + package metadata (`nox` / `telebot` scripts), added pure-SVG `/boot`, `/health`, and live log-pipeline showcase cards under `docs/assets/`, and added Linux/macOS (`bash`/`zsh`) setup alongside Windows PowerShell.
 
 ---
 

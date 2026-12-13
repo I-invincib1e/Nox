@@ -3,10 +3,11 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "telebot"
+name = "nox"
 version = "0.1.0"
-description = "Modular Telegram userbot built with Telethon featuring plugin loading, forwarding/archiving, keyword monitoring, and AI assistant capabilities."
+description = "NØX — Modular Telethon userbot & model-independent autonomous AI companion with guarded INSTINCT decisions, layered memory, and operational logging."
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = [
     "telethon>=1.46.0",
@@ -21,6 +22,7 @@ dev = [
 ]
 
 [project.scripts]
+nox = "telebot.client:main"
 telebot = "telebot.client:main"
 
 [tool.setuptools.packages.find]
