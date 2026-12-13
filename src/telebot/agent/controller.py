@@ -103,16 +103,21 @@ class AutonomyController:
     def enable(self) -> AutonomyGlobalState:
         return self._db.update_global_state(enabled=True, paused_until="")
 
-    def stop_immediately(self) -> int:
-        """Disable autonomy immediately, invalidate pending generations, and cancel queued tasks."""
+    def cancel_pending_tasks(self) -> int:
+        """Invalidate in-flight evaluations and cancel active tasks without changing persisted enabled state."""
         self._epoch += 1
-        self._db.update_global_state(enabled=False, paused_until="")
         cancelled = 0
         for tasks in self._active_tasks.values():
             for task in list(tasks):
                 if not task.done():
                     task.cancel()
                     cancelled += 1
+        return cancelled
+
+    def stop_immediately(self) -> int:
+        """Disable autonomy immediately, invalidate pending generations, and cancel queued tasks."""
+        cancelled = self.cancel_pending_tasks()
+        self._db.update_global_state(enabled=False, paused_until="")
         return cancelled
 
     def pause(self, duration: timedelta, *, now: datetime | None = None) -> AutonomyGlobalState:
@@ -129,8 +134,8 @@ class AutonomyController:
         return self._db.update_global_state(enabled=True, paused_until="")
 
     def set_hourly_limit(self, limit: int) -> AutonomyGlobalState:
-        if limit < 1 or limit > 100:
-            raise ValueError("Hourly limit must be between 1 and 100.")
+        if limit < 0 or limit > 1000:
+            raise ValueError("Hourly limit must be 0 (unlimited) or between 1 and 1000.")
         return self._db.update_global_state(default_hourly_limit=limit)
 
     def set_quiet_hours(self, start: str, end: str) -> AutonomyGlobalState:
@@ -234,15 +239,16 @@ class AutonomyController:
             return EligibilityResult(False, "Group is muted.")
 
         mono = time.monotonic() if now_mono is None else now_mono
+        cooldown = self._settings.auto_group_cooldown_seconds
         last_sent = self._last_group_reply_mono.get(chat_id)
-        if last_sent is not None and (mono - last_sent) < self._settings.auto_group_cooldown_seconds:
+        if cooldown > 0 and last_sent is not None and (mono - last_sent) < cooldown:
             return EligibilityResult(False, "Group cooldown active.")
 
         self._prune_hour_windows(chat_id, mono)
-        group_limit = group.hourly_limit or st.default_hourly_limit
-        if len(self._group_reply_times[chat_id]) >= group_limit:
+        group_limit = group.hourly_limit if group.hourly_limit is not None else st.default_hourly_limit
+        if group_limit > 0 and len(self._group_reply_times[chat_id]) >= group_limit:
             return EligibilityResult(False, f"Group hourly reply limit ({group_limit}) reached.")
-        if len(self._global_reply_times) >= st.global_hourly_limit:
+        if st.global_hourly_limit > 0 and len(self._global_reply_times) >= st.global_hourly_limit:
             return EligibilityResult(
                 False, f"Global hourly reply limit ({st.global_hourly_limit}) reached."
             )

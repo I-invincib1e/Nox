@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -94,8 +95,11 @@ class AIService:
     async def health_check(self) -> tuple[bool, str]:
         """Verify provider configuration and reachability without exposing credentials."""
         if not self.is_configured:
-            return False, f"AI_API_KEY missing for provider {self._settings.ai_provider}"
+            detail = f"AI_API_KEY missing for provider {self._settings.ai_provider}"
+            logger.warning("AI health check failed | %s", detail)
+            return False, detail
 
+        t0 = time.perf_counter()
         try:
             if self._settings.ai_provider == "gemini":
                 url = f"{self._settings.ai_base_url}/models/{self._settings.ai_model}"
@@ -109,14 +113,26 @@ class AIService:
                     headers["Authorization"] = f"Bearer {self._settings.ai_api_key}"
                 resp = await self._client.get(f"{self._settings.ai_base_url}/models", headers=headers)
             resp.raise_for_status()
-            return True, f"{self._settings.ai_provider} ({self._settings.ai_model}) ready"
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            detail = f"{self._settings.ai_provider} ({self._settings.ai_model}) ready"
+            logger.info("AI health check ok | %s | elapsed=%.0fms", detail, elapsed_ms)
+            return True, detail
         except httpx.TimeoutException:
-            return False, f"Timed out checking {self._settings.ai_provider}"
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            detail = f"Timed out checking {self._settings.ai_provider}"
+            logger.warning("AI health check timeout | %s | elapsed=%.0fms", detail, elapsed_ms)
+            return False, detail
         except httpx.HTTPStatusError as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
             detail = _extract_error_detail(exc.response)
-            return False, f"HTTP {exc.response.status_code}: {detail}"
+            msg = f"HTTP {exc.response.status_code}: {detail}"
+            logger.warning("AI health check HTTP error | %s | elapsed=%.0fms", msg, elapsed_ms)
+            return False, msg
         except httpx.HTTPError as exc:
-            return False, f"Connection failed: {exc}"
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            msg = f"Connection failed: {exc}"
+            logger.warning("AI health check connection error | %s | elapsed=%.0fms", msg, elapsed_ms)
+            return False, msg
 
     async def list_models(self) -> tuple[list[str], bool]:
         """List available generation models from live API, falling back to curated catalog."""
@@ -125,6 +141,7 @@ class AIService:
                 return list(GEMINI_CURATED_MODELS), False
             return [self._settings.ai_model], False
 
+        t0 = time.perf_counter()
         try:
             if self._settings.ai_provider == "gemini":
                 resp = await self._client.get(
@@ -140,6 +157,13 @@ class AIService:
                         name = str(entry.get("name", "")).removeprefix("models/")
                         if name:
                             models.append(name)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                logger.info(
+                    "Listed AI models | provider=gemini | source=%s | count=%d | elapsed=%.0fms",
+                    "live" if models else "curated",
+                    len(models) if models else len(GEMINI_CURATED_MODELS),
+                    elapsed_ms,
+                )
                 return (models or list(GEMINI_CURATED_MODELS)), bool(models)
 
             headers = {}
@@ -152,6 +176,14 @@ class AIService:
                 for entry in resp.json().get("data", [])
                 if isinstance(entry, dict) and entry.get("id")
             ]
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.info(
+                "Listed AI models | provider=%s | source=%s | count=%d | elapsed=%.0fms",
+                self._settings.ai_provider,
+                "live" if models else "default",
+                len(models) if models else 1,
+                elapsed_ms,
+            )
             return (models or [self._settings.ai_model]), bool(models)
         except Exception as exc:
             logger.debug("Falling back to curated model list: %s", exc)
@@ -194,9 +226,19 @@ class AIService:
 
         last_err: AIError | None = None
         for idx, candidate in enumerate(candidates):
+            t0 = time.perf_counter()
+            logger.debug(
+                "AI completion start | provider=%s | model=%s | prompt_chars=%d | history=%d | attachments=%d | json=%s",
+                self._settings.ai_provider,
+                candidate,
+                len(prompt),
+                len(history),
+                len(attachments),
+                json_mode,
+            )
             try:
                 if self._settings.ai_provider == "gemini":
-                    return await self._complete_gemini(
+                    result = await self._complete_gemini(
                         prompt,
                         model=candidate,
                         system_prompt=sys_text,
@@ -206,24 +248,47 @@ class AIService:
                         temperature=temp,
                         json_mode=json_mode,
                     )
-                return await self._complete_openai(
-                    prompt,
-                    model=candidate,
-                    system_prompt=sys_text,
-                    history=history,
-                    attachments=attachments,
-                    max_tokens=tokens,
-                    temperature=temp,
-                    json_mode=json_mode,
+                else:
+                    result = await self._complete_openai(
+                        prompt,
+                        model=candidate,
+                        system_prompt=sys_text,
+                        history=history,
+                        attachments=attachments,
+                        max_tokens=tokens,
+                        temperature=temp,
+                        json_mode=json_mode,
+                    )
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                logger.info(
+                    "AI completion ok | provider=%s | model=%s | chars_in=%d | chars_out=%d | json=%s | elapsed=%.0fms",
+                    self._settings.ai_provider,
+                    candidate,
+                    len(prompt),
+                    len(result),
+                    json_mode,
+                    elapsed_ms,
                 )
+                return result
             except AIError as exc:
                 last_err = exc
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 if not exc.retryable or idx == len(candidates) - 1:
+                    logger.error(
+                        "AI completion failed | provider=%s | model=%s | status=%s | retryable=%s | elapsed=%.0fms | err=%s",
+                        self._settings.ai_provider,
+                        candidate,
+                        exc.status_code,
+                        exc.retryable,
+                        elapsed_ms,
+                        exc,
+                    )
                     raise
                 logger.warning(
-                    "Model %s failed (%s); falling back to %s.",
+                    "Model %s failed (%s, %.0fms); falling back to %s.",
                     candidate,
                     exc,
+                    elapsed_ms,
                     candidates[idx + 1],
                 )
         assert last_err is not None
@@ -255,8 +320,10 @@ class AIService:
         try:
             parsed = json.loads(cleaned)
         except json.JSONDecodeError as exc:
+            logger.warning("AI JSON parse failed | chars=%d | err=%s", len(raw), exc)
             raise AIError(f"Model returned invalid JSON: {exc}") from exc
         if not isinstance(parsed, dict):
+            logger.warning("AI JSON response was %s instead of object.", type(parsed).__name__)
             raise AIError("Expected JSON object from model.")
         return parsed
 
@@ -266,6 +333,7 @@ class AIService:
         if not cleaned or not self.is_configured:
             return None
         embed_model = model or self._settings.ai_embedding_model
+        t0 = time.perf_counter()
         try:
             if self._settings.ai_provider == "gemini":
                 url = f"{self._settings.ai_base_url}/models/{embed_model}:embedContent"
@@ -276,8 +344,22 @@ class AIService:
                 payload = {"content": {"parts": [{"text": cleaned[:8000]}]}}
                 data = await self._post_json(url, headers=headers, payload=payload)
                 values = data.get("embedding", {}).get("values")  # type: ignore[union-attr]
+                dims = len(values) if isinstance(values, list) else 0
+                logger.debug(
+                    "AI embed ok | model=%s | chars=%d | dims=%d | elapsed=%.0fms",
+                    embed_model,
+                    len(cleaned),
+                    dims,
+                    (time.perf_counter() - t0) * 1000.0,
+                )
                 return [float(v) for v in values] if isinstance(values, list) else None
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "AI embed fallback to lexical | model=%s | elapsed=%.0fms | err=%s",
+                embed_model,
+                (time.perf_counter() - t0) * 1000.0,
+                exc,
+            )
             return None
         return None
 

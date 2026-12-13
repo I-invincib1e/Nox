@@ -40,6 +40,7 @@ def setup(ctx: BotContext) -> None:
     async def cmd_afk(ctx: BotContext, event, args: str) -> None:
         last_replied_at.clear()
         state = ctx.storage.set_afk(True, args)
+        logger.info("AFK enabled (reason=%r).", state.reason)
         reason_line = f"\n**Reason:** {state.reason}" if state.reason else ""
         await edit_or_reply(event, f"**AFK enabled.**{reason_line}")
 
@@ -57,6 +58,7 @@ def setup(ctx: BotContext) -> None:
         elapsed = _human_elapsed(current.since)
         ctx.storage.set_afk(False, "")
         last_replied_at.clear()
+        logger.info("AFK disabled manually (was away for %s).", elapsed)
         await edit_or_reply(event, f"**AFK disabled** (was away for `{elapsed}`).")
 
     async def on_outgoing_message(event) -> None:
@@ -97,6 +99,13 @@ def setup(ctx: BotContext) -> None:
         away_for = _human_elapsed(state.since)
         reason_part = f"\n**Reason:** {state.reason}" if state.reason else ""
         await event.reply(f"I'm currently AFK (since `{away_for}` ago).{reason_part}")
+        logger.info(
+            "AFK auto-reply sent | chat=%s | sender=%s | private=%s | away=%s",
+            chat_id,
+            getattr(event, "sender_id", None),
+            is_private,
+            away_for,
+        )
 
     ctx.add_listener(on_outgoing_message, events.NewMessage(outgoing=True))
     ctx.add_listener(on_incoming_message, events.NewMessage(incoming=True))

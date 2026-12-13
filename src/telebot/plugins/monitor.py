@@ -192,5 +192,14 @@ def setup(ctx: BotContext) -> None:
         if link:
             lines.append(f"**Link:** {link}")
         await ctx.client.send_message(alert_target_id, "\n".join(lines))
+        logger.info(
+            "Watch alert triggered | rules=%s | chat=%r (%s) | sender=%r (%s) -> target=%s",
+            [r.id for r in matched],
+            chat_title,
+            event.chat_id,
+            sender_name,
+            event.sender_id,
+            alert_target_id,
+        )
 
     ctx.add_listener(on_incoming, events.NewMessage(incoming=True))

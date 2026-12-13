@@ -68,9 +68,9 @@ GEMINI_CURATED_MODELS: tuple[str, ...] = (
 )
 
 _GEMINI_DEFAULT_FALLBACKS: tuple[str, ...] = (
-    "gemini-3.8-flash",
-    "gemini-3.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
 )
 
 
@@ -228,6 +228,26 @@ def _load_system_prompt(raw_prompt: str | None, prompt_file_raw: str | None, def
     return cleaned or default
 
 
+def _parse_log_level(raw: str | None) -> str:
+    cleaned = (raw or "INFO").strip().upper()
+    if cleaned not in {"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"}:
+        raise ConfigError(
+            f"LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL; got {raw!r}."
+        )
+    return "WARNING" if cleaned == "WARN" else cleaned
+
+
+def _parse_log_file(raw: str | None) -> Path | None:
+    if raw is None:
+        return Path("data/logs/telebot.log")
+    stripped = raw.strip()
+    if not stripped:
+        return Path("data/logs/telebot.log")
+    if stripped.lower() in {"off", "none", "false"}:
+        return None
+    return Path(stripped)
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Validated runtime settings loaded from environment variables and `.env`."""
@@ -243,6 +263,10 @@ class Settings:
     memory_database_path: Path = Path("data/memory.db")
     workspace_root: Path = Path(".")
     log_level: str = "INFO"
+    log_file: Path | None = Path("data/logs/telebot.log")
+    log_max_bytes: int = 5 * 1024 * 1024
+    log_backup_count: int = 5
+    log_channel_verbose: bool = False
     owner_ids: tuple[int, ...] = ()
     afk_cooldown_seconds: int = 300
     afk_auto_clear: bool = True
@@ -265,9 +289,9 @@ class Settings:
     ai_timeout_seconds: float = 30.0
     ai_autoreply_cooldown: int = 20
     auto_boot_on_start: bool = True
-    auto_default_hourly_limit: int = 5
-    auto_global_hourly_limit: int = 20
-    auto_group_cooldown_seconds: int = 15
+    auto_default_hourly_limit: int = 0
+    auto_global_hourly_limit: int = 0
+    auto_group_cooldown_seconds: int = 0
     auto_reactions_enabled: bool = False
     auto_ai_authorized_participants: frozenset[tuple[int, int]] = frozenset()
 
@@ -341,7 +365,17 @@ class Settings:
                 (merged.get("MEMORY_DATABASE_PATH") or "data/memory.db").strip()
             ),
             workspace_root=Path((merged.get("AGENT_WORKSPACE_DIR") or ".").strip()),
-            log_level=(merged.get("LOG_LEVEL") or "INFO").strip().upper(),
+            log_level=_parse_log_level(merged.get("LOG_LEVEL")),
+            log_file=_parse_log_file(merged.get("LOG_FILE")),
+            log_max_bytes=_parse_int(
+                merged.get("LOG_MAX_BYTES"), 5 * 1024 * 1024, "LOG_MAX_BYTES", min_value=1024
+            ),
+            log_backup_count=_parse_int(
+                merged.get("LOG_BACKUP_COUNT"), 5, "LOG_BACKUP_COUNT", min_value=0
+            ),
+            log_channel_verbose=_parse_bool(
+                merged.get("LOG_CHANNEL_VERBOSE"), False, "LOG_CHANNEL_VERBOSE"
+            ),
             owner_ids=_parse_int_tuple(merged.get("OWNER_IDS"), "OWNER_IDS"),
             afk_cooldown_seconds=_parse_int(
                 merged.get("AFK_COOLDOWN_SECONDS"), 300, "AFK_COOLDOWN_SECONDS", min_value=0
@@ -381,10 +415,10 @@ class Settings:
                 merged.get("AUTO_BOOT_ON_START"), True, "AUTO_BOOT_ON_START"
             ),
             auto_default_hourly_limit=_parse_int(
-                merged.get("AUTO_DEFAULT_HOURLY_LIMIT"), 5, "AUTO_DEFAULT_HOURLY_LIMIT", min_value=1
+                merged.get("AUTO_DEFAULT_HOURLY_LIMIT"), 0, "AUTO_DEFAULT_HOURLY_LIMIT", min_value=0
             ),
             auto_global_hourly_limit=_parse_int(
-                merged.get("AUTO_GLOBAL_HOURLY_LIMIT"), 20, "AUTO_GLOBAL_HOURLY_LIMIT", min_value=1
+                merged.get("AUTO_GLOBAL_HOURLY_LIMIT"), 0, "AUTO_GLOBAL_HOURLY_LIMIT", min_value=0
             ),
             auto_reactions_enabled=_parse_bool(
                 merged.get("AUTO_REACTIONS_ENABLED"), False, "AUTO_REACTIONS_ENABLED"
@@ -394,7 +428,7 @@ class Settings:
             ),
             auto_group_cooldown_seconds=_parse_int(
                 merged.get("AUTO_GROUP_COOLDOWN_SECONDS"),
-                15,
+                0,
                 "AUTO_GROUP_COOLDOWN_SECONDS",
                 min_value=0,
             ),

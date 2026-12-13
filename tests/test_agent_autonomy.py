@@ -269,7 +269,10 @@ async def test_gemini_multimodal_embedding_and_health_check() -> None:
 
 
 async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeypatch) -> None:
-    async def mock_terminal(ctx, event, frames):
+    terminal_calls: list[bool] = []
+
+    async def mock_terminal(ctx, event, frames, *, plain_final: bool = False):
+        terminal_calls.append(plain_final)
         for frame in frames:
             await event.edit(frame)
         return True
@@ -365,14 +368,16 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
     load_plugins(ctx)
 
     try:
-        # 1. /boot runs multi-stage boot sequence and finishes with ONLY the white Braille art
+        # 1. /boot runs multi-stage boot sequence and finishes with ONLY the Braille art
         boot_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me)
         await client.emit(boot_ev)
         assert len(boot_ev.edited) == 4
         assert "NEURAL AWAKENING" in boot_ev.edited[0]
         assert "TOOLS:" in boot_ev.edited[1]
         assert "AI: VERIFIED" in boot_ev.edited[2]
-        assert "NØX // ONLINE" in boot_ev.edited[-1]
+        assert "NØX // ONLINE" not in boot_ev.edited[-1]
+        assert "⣿" in boot_ev.edited[-1]
+        assert terminal_calls == [True]
 
         # 2. Enable autonomy in group via /auto group on
         grp_on = FakeMsg(id=2, chat_id=-500, sender_id=100, raw_text="/auto group on", out=True, is_group=True, chat=group)
@@ -384,19 +389,27 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         await client.emit(spoof_off)
         assert agent.controller.state().enabled is True
 
-        # 4. Relevant incoming group question triggers decision + reply + /auto think
+        # 4. Relevant incoming group question from ANY human participant triggers decision + reply + /auto think
         q_msg = FakeMsg(
             id=4,
             chat_id=-500,
-            sender_id=200,
+            sender_id=201,
             raw_text="Does anyone know how to build an AI agent in Python?",
             out=False,
             is_group=True,
-            sender=bob,
+            sender=User(id=201, first_name="Carol", username="carol", bot=False),
             chat=group,
         )
-        unauthorized = FakeMsg(id=99, chat_id=-500, sender_id=201, raw_text="Do not ingest", is_group=True)
-        assert await agent.process_group_event(unauthorized) is False
+        bot_msg = FakeMsg(
+            id=99,
+            chat_id=-500,
+            sender_id=300,
+            raw_text="Bot should be ignored",
+            is_group=True,
+            sender=User(id=300, first_name="HelperBot", bot=True),
+            chat=group,
+        )
+        assert await agent.process_group_event(bot_msg) is False
         for index, line in enumerate(("Give me a sec", "Still looking")):
             waiting = FakeMsg(id=10 + index, chat_id=-500, sender_id=200, raw_text=line,
                               is_group=True, sender=bob, chat=group)
@@ -431,6 +444,16 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         reset_prompt = FakeMsg(id=7, chat_id=100, sender_id=100, raw_text="/auto reset", out=True, is_private=True, chat=me)
         await client.emit(reset_prompt)
         assert "/auto reset confirm" in reset_prompt.edited[-1]
+
+        # 8. shutdown() preserves persisted global autonomy enabled state across restarts
+        agent.controller.enable()
+        assert agent.controller.state().enabled is True
+        await agent.shutdown()
+        reloaded_db = MemoryDatabase(settings.memory_database_path)
+        try:
+            assert reloaded_db.get_global_state().enabled is True
+        finally:
+            reloaded_db.close()
     finally:
         await agent.shutdown()
         await ai.close()
@@ -438,7 +461,7 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
 
 
 async def test_boot_reports_degraded_when_real_check_fails(tmp_path: Path, monkeypatch) -> None:
-    async def mock_terminal(ctx, event, frames):
+    async def mock_terminal(ctx, event, frames, *, plain_final: bool = False):
         for frame in frames:
             await event.edit(frame)
         return True

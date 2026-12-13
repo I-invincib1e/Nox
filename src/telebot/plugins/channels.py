@@ -1,13 +1,22 @@
-"""Channel and group management commands: .logc and .gactive."""
+"""Channel, group, and operational logging commands: .logc, .logs, and .gactive."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 
 from telebot.agent.core import AgentCore
 from telebot.commands import BotContext
 from telebot.config import format_participant_pairs, persist_env_setting
+from telebot.logging_setup import (
+    clear_log_file,
+    get_runtime_log_level,
+    read_recent_logs,
+    set_runtime_log_level,
+)
 from telebot.utils.telegram import edit_or_reply, format_display_name, resolve_chat
+
+logger = logging.getLogger(__name__)
 
 
 def _ensure_agent(ctx: BotContext) -> AgentCore:
@@ -46,8 +55,8 @@ def setup(ctx: BotContext) -> None:
     @ctx.command(
         "logc",
         category="Channels",
-        description="Set, inspect, or disable the operational log channel/group.",
-        usage=f"{prefix}logc <channel_or_group_id | here | me | status | off>",
+        description="Set, inspect, configure verbosity, or disable the operational log channel/group.",
+        usage=f"{prefix}logc <channel_or_group_id | here | me | status | verbose <on|off> | off>",
         owner_only=True,
     )
     async def cmd_logc(ctx: BotContext, event, args: str) -> None:
@@ -57,18 +66,49 @@ def setup(ctx: BotContext) -> None:
 
         if lowered == "status":
             current = ctx.storage.get_log_chat()
+            verbose_state = "ON" if ctx.is_log_channel_verbose() else "OFF"
+            log_file_label = str(ctx.settings.log_file) if ctx.settings.log_file is not None else "disabled"
             if current is None:
                 await edit_or_reply(
                     event,
-                    f"No log channel configured. Set one with `{prefix}logc <channel_or_group_id | here | me>`.",
+                    f"No log channel configured. Set one with `{prefix}logc <channel_or_group_id | here | me>`.\n"
+                    f"- **Log-channel verbose:** `{verbose_state}` | **Level:** `{get_runtime_log_level()}`\n"
+                    f"- **Log file:** `{log_file_label}`",
                 )
                 return
             log_id, log_title = current
-            await edit_or_reply(event, f"**Log channel:** {log_title} (`{log_id}`)")
+            await edit_or_reply(
+                event,
+                f"**Log channel:** {log_title} (`{log_id}`)\n"
+                f"- **Log-channel verbose:** `{verbose_state}` | **Level:** `{get_runtime_log_level()}`\n"
+                f"- **Log file:** `{log_file_label}`",
+            )
+            return
+
+        if lowered == "verbose":
+            if len(tokens) < 2 or tokens[1].lower() not in {"on", "off"}:
+                state = "ON" if ctx.is_log_channel_verbose() else "OFF"
+                await edit_or_reply(
+                    event,
+                    f"**Log-channel verbose:** `{state}`\nUsage: `{prefix}logc verbose <on|off>`",
+                )
+                return
+            enabled = tokens[1].lower() == "on"
+            ctx.storage.set_log_verbose(enabled)
+            logger.info("Log-channel verbose mode set to %s.", "ON" if enabled else "OFF")
+            await ctx.emit_log(
+                f"NØX // Log-channel verbose mode -> **{'ON' if enabled else 'OFF'}**",
+                source_chat_id=event.chat_id,
+            )
+            await edit_or_reply(
+                event,
+                f"**Log-channel verbose mode:** `{'ON' if enabled else 'OFF'}`",
+            )
             return
 
         if lowered in {"off", "clear", "disable"}:
             cleared = ctx.storage.clear_log_chat()
+            logger.info("Log channel cleared (was_set=%s).", cleared)
             msg = "Cleared log channel." if cleared else "No log channel was configured."
             await edit_or_reply(event, msg)
             return
@@ -89,7 +129,112 @@ def setup(ctx: BotContext) -> None:
             return
 
         ctx.storage.set_log_chat(target_id, title)
+        logger.info("Log channel set to %r (%s).", title, target_id)
         await edit_or_reply(event, f"**Log channel set to** {title} (`{target_id}`).")
+
+    @ctx.command(
+        "logs",
+        category="Channels",
+        description="Inspect recent runtime logs, filter warnings/errors, or adjust log level.",
+        usage=f"{prefix}logs [count=25 | errors [N] | warn [N] | level [DEBUG|INFO|WARNING|ERROR] | clear]",
+        owner_only=True,
+    )
+    async def cmd_logs(ctx: BotContext, event, args: str) -> None:
+        if not ctx.is_control_chat(event):
+            await edit_or_reply(
+                event,
+                "NØX // Runtime logs available only in Saved Messages, operator DM, or log channel.",
+            )
+            return
+
+        tokens = args.split()
+        sub = tokens[0].lower() if tokens else ""
+
+        if sub == "level":
+            if len(tokens) < 2:
+                log_file_label = str(ctx.settings.log_file) if ctx.settings.log_file is not None else "disabled"
+                await edit_or_reply(
+                    event,
+                    f"**Runtime log level:** `{get_runtime_log_level()}`\n"
+                    f"- **Log-channel verbose:** `{'ON' if ctx.is_log_channel_verbose() else 'OFF'}`\n"
+                    f"- **Log file:** `{log_file_label}`",
+                )
+                return
+            try:
+                new_level = set_runtime_log_level(tokens[1])
+            except ValueError as exc:
+                await edit_or_reply(event, str(exc))
+                return
+            updated = replace(ctx.settings, log_level=new_level)
+            ctx.settings = updated
+            if ctx.agent is not None:
+                ctx.agent.update_settings(updated)
+            persisted = persist_env_setting(updated.env_file, "LOG_LEVEL", new_level)
+            suffix = " (saved to `.env`)" if persisted else ""
+            logger.info("Runtime log level changed to %s (persisted=%s).", new_level, persisted)
+            await ctx.emit_log(
+                f"NØX // Runtime log level -> `{new_level}`",
+                source_chat_id=event.chat_id,
+            )
+            await edit_or_reply(event, f"**Runtime log level set to** `{new_level}`{suffix}.")
+            return
+
+        if sub == "clear":
+            cleared = clear_log_file(ctx.settings.log_file)
+            msg = (
+                f"Cleared log file `{ctx.settings.log_file}`."
+                if cleared
+                else "No active log file to clear."
+            )
+            logger.info("Log file clear requested (cleared=%s).", cleared)
+            await edit_or_reply(event, msg)
+            return
+
+        if ctx.settings.log_file is None:
+            await edit_or_reply(event, "File logging is disabled (`LOG_FILE=off`).")
+            return
+
+        level_filter: str | None = None
+        count = 25
+        if sub in {"error", "errors", "err"}:
+            level_filter = "ERROR"
+            if len(tokens) >= 2:
+                try:
+                    count = int(tokens[1])
+                except ValueError:
+                    await edit_or_reply(event, f"Usage: `{prefix}logs errors [count]`")
+                    return
+        elif sub in {"warn", "warning", "warnings"}:
+            level_filter = "WARN_OR_ERROR"
+            if len(tokens) >= 2:
+                try:
+                    count = int(tokens[1])
+                except ValueError:
+                    await edit_or_reply(event, f"Usage: `{prefix}logs warn [count]`")
+                    return
+        elif sub:
+            try:
+                count = int(sub)
+            except ValueError:
+                await edit_or_reply(
+                    event,
+                    f"Usage: `{prefix}logs [count | errors [N] | warn [N] | level [LVL] | clear]`",
+                )
+                return
+
+        count = max(1, min(count, 80))
+        lines = read_recent_logs(ctx.settings.log_file, lines=count, level_filter=level_filter)
+        if not lines:
+            label = f" matching `{level_filter}`" if level_filter else ""
+            await edit_or_reply(event, f"No log entries found{label} in `{ctx.settings.log_file}`.")
+            return
+
+        header = f"**Recent Logs** ({len(lines)} lines"
+        if level_filter:
+            header += f", filter `{level_filter}`"
+        header += f", level `{get_runtime_log_level()}`)\n"
+        body = "\n".join(lines)
+        await edit_or_reply(event, f"{header}```text\n{body}\n```")
 
     @ctx.command(
         "gactive",
@@ -192,7 +337,11 @@ def setup(ctx: BotContext) -> None:
                         "AUTO_AI_AUTHORIZED_PARTICIPANTS",
                         format_participant_pairs(remaining),
                     )
-            await ctx.emit_log(f"NØX // Group deactivated: **{title}** (`{group_id}`)")
+            await ctx.emit_log(
+                f"NØX // Group deactivated: **{title}** (`{group_id}`)",
+                source_chat_id=event.chat_id,
+            )
+            logger.info("Group deactivated via .gactive %s: %r (%s)", action, title, group_id)
             extra = f" and cleared `{removed_pairs}` authorized participant(s)" if action == "clear" else ""
             await edit_or_reply(event, f"Group **{title}** (`{group_id}`) set to **OFF**{extra}.")
             return
@@ -224,16 +373,22 @@ def setup(ctx: BotContext) -> None:
         ctrl.set_group_muted(group_id, title, False)
         auth_count = sum(1 for cid, _ in ctx.settings.auto_ai_authorized_participants if cid == group_id)
         await ctx.emit_log(
-            f"NØX // Group activated: **{title}** (`{group_id}`) | authorized_participants={auth_count}"
+            f"NØX // Group activated: **{title}** (`{group_id}`) | authorized_participants={auth_count}",
+            source_chat_id=event.chat_id,
+        )
+        logger.info(
+            "Group activated via .gactive: %r (%s) | added_uids=%s | total_auth=%d",
+            title,
+            group_id,
+            added_uids,
+            auth_count,
         )
 
         notes: list[str] = [f"**Active group enabled:** {title} (`{group_id}`)"]
-        notes.append(f"- **Authorized participants in group:** `{auth_count}`")
-        if auth_count == 0:
-            notes.append(
-                f"- **Action needed:** authorize participants with `{prefix}gactive {group_id} <user_id1,user_id2>` "
-                "or set `AUTO_AI_AUTHORIZED_PARTICIPANTS` in `.env`."
-            )
+        if added_uids:
+            notes.append(f"- **Authorized participants in group:** `{auth_count}`")
+        else:
+            notes.append("- **Participants:** unrestricted (all group members allowed)")
         if not ctrl.state().enabled:
             notes.append("- **Note:** global autonomy is currently `OFF` (run `/auto on` to enable).")
         await edit_or_reply(event, "\n".join(notes))

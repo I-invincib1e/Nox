@@ -84,8 +84,8 @@ def setup(ctx: BotContext) -> None:
     async def cmd_ai(ctx: BotContext, event, args: str) -> None:
         # The owner assistant can retrieve personal memory and workspace files.
         # Never return that context to a group or an unrelated DM.
-        if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
-            await edit_or_reply(event, "NØX // Private assistant available only in Saved Messages or an operator DM.")
+        if not ctx.is_control_chat(event):
+            await edit_or_reply(event, "NØX // Private assistant available only in Saved Messages, operator DM, or log channel.")
             return
         model_override, prompt = _extract_model_flag(args)
         replied = await event.get_reply_message() if getattr(event, "is_reply", False) else None
@@ -127,6 +127,7 @@ def setup(ctx: BotContext) -> None:
             else:
                 reply = await ctx.ai.complete(combined, model=model_override)
         except AIError as exc:
+            logger.warning("Private .ai command failed (chat=%s, model=%s): %s", event.chat_id, model_override, exc)
             await edit_or_reply(event, f"**AI error:** {exc}")
             return
 
@@ -140,8 +141,8 @@ def setup(ctx: BotContext) -> None:
         owner_only=True,
     )
     async def cmd_model(ctx: BotContext, event, args: str) -> None:
-        if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
-            await edit_or_reply(event, "NØX // Model controls available only in Saved Messages or an operator DM.")
+        if not ctx.is_control_chat(event):
+            await edit_or_reply(event, "NØX // Model controls available only in Saved Messages, operator DM, or log channel.")
             return
         tokens = args.split()
         sub = tokens[0].lower() if tokens else "status"
@@ -211,6 +212,11 @@ def setup(ctx: BotContext) -> None:
                 ctx.agent.update_settings(updated)
             persisted = persist_env_setting(updated.env_file, "AI_MODEL", resolved)
             suffix = " (saved to `.env`)" if persisted else ""
+            logger.info("Active AI model switched to %s (persisted=%s).", resolved, persisted)
+            await ctx.emit_log(
+                f"NØX // Active AI model -> `{resolved}`",
+                source_chat_id=event.chat_id,
+            )
             await edit_or_reply(event, f"**Active AI model set to** `{resolved}`{suffix}.")
             return
 
@@ -238,6 +244,11 @@ def setup(ctx: BotContext) -> None:
             persisted = persist_env_setting(updated.env_file, "AI_FALLBACK_MODELS", env_val)
             suffix = " (saved to `.env`)" if persisted else ""
             fb_label = ", ".join(f"`{m}`" for m in new_fb) if new_fb else "`off`"
+            logger.info("Fallback AI models updated to %s (persisted=%s).", env_val, persisted)
+            await ctx.emit_log(
+                f"NØX // Fallback AI models -> {fb_label}",
+                source_chat_id=event.chat_id,
+            )
             await edit_or_reply(event, f"**Fallback models set to** {fb_label}{suffix}.")
             return
 
@@ -430,6 +441,7 @@ def setup(ctx: BotContext) -> None:
         now = time.monotonic()
         last = last_autoreply_at.get(event.chat_id)
         if last is not None and (now - last) < ctx.settings.ai_autoreply_cooldown:
+            logger.debug("AI auto-reply cooldown active for chat=%s.", event.chat_id)
             return
 
         history = chat_histories[event.chat_id]
@@ -451,6 +463,13 @@ def setup(ctx: BotContext) -> None:
         history.append(ChatMessage(role="user", content=user_turn))
         history.append(ChatMessage(role="assistant", content=reply))
         await event.reply(reply)
+        logger.info(
+            "AI auto-reply sent | scope=%s | chat=%s | sender=%r | chars=%d",
+            active_rule.scope,
+            event.chat_id,
+            sender_name,
+            len(reply),
+        )
 
     ctx.add_listener(on_incoming, events.NewMessage(incoming=True))
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from telebot.commands import BotContext
+from telebot.logging_setup import get_runtime_log_level
 from telebot.utils.telegram import edit_or_reply
 from telebot.utils.animation import radar_frames
 from telebot.utils.telegram_animation import play_terminal
@@ -15,7 +16,7 @@ def setup(ctx: BotContext) -> None:
                  description="Show verified runtime state without exposing secrets.",
                  usage=f"{ctx.settings.command_prefix}health")
     async def health(ctx: BotContext, event, args: str) -> None:
-        if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
+        if not ctx.is_control_chat(event):
             await edit_or_reply(event, "NØX // Diagnostics restricted to operator control chats.")
             return
 
@@ -35,6 +36,8 @@ def setup(ctx: BotContext) -> None:
             ("AI reachability", "NOT PROBED"),
             ("Plugins", f"{len(ctx.loaded_plugins)} loaded / {len(ctx.failed_plugins)} failed"),
             ("Commands", str(len(ctx.registry.list_commands()))),
+            ("Log level", f"{get_runtime_log_level()} (verbose={'ON' if ctx.is_log_channel_verbose() else 'OFF'})"),
+            ("Log channel", "SET" if ctx.get_log_chat_id() is not None else "UNSET"),
             ("Uptime", f"{hours:02d}h {minutes:02d}m {seconds:02d}s"),
         ]
         if ctx.agent is not None:

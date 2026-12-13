@@ -38,7 +38,7 @@ _AUTO_HELP = """**Autonomy Commands (`/auto` or `.auto`)**
 - `/auto think` — Explain the agent's latest group participation decision
 - `/auto groups` — List monitored groups and settings
 - `/auto group on | off | status | mute | unmute` — Control autonomy in the current group
-- `/auto limit <N>` — Set max autonomous replies per hour per group (1-100)
+- `/auto limit <N | off>` — Set max autonomous replies per hour per group (`0`/`off` = unlimited)
 - `/auto quiet <HH:MM> <HH:MM> | off` — Configure quiet hours (24h format)
 - `/auto memory status | search <q> | forget <q>` — Inspect, search, or delete stored memories
 - `/auto reset` — Reset autonomous state (requires confirmation)"""
@@ -118,12 +118,13 @@ def setup(ctx: BotContext) -> None:
             "NØX // NEURAL AWAKENING\n[====............]\nCONFIGURATION LOADED",
             f"NØX // CORTEX\n[========........]\nTOOLS: {summary.tools_count}",
             f"NØX // UPLINK\n[============....]\nAI: {'VERIFIED' if summary.ai_ok else 'FAILED'}",
-            f"{art}\nNØX // {'ONLINE' if ok else 'DEGRADED'}",
+            art if ok else f"{art}\nNØX // DEGRADED",
         )
-        await play_terminal(ctx, event, frames)
+        await play_terminal(ctx, event, frames, plain_final=True)
         await ctx.emit_log(
             f"NØX // Boot {'ONLINE' if ok else 'DEGRADED'} | AI={summary.ai_detail} | "
-            f"tools={summary.tools_count} | plugins={len(ctx.loaded_plugins)}"
+            f"tools={summary.tools_count} | plugins={len(ctx.loaded_plugins)}",
+            source_chat_id=event.chat_id,
         )
 
     @ctx.command(
@@ -145,13 +146,18 @@ def setup(ctx: BotContext) -> None:
 
         if sub == "on":
             ctrl.enable()
-            await ctx.emit_log("NØX // Autonomy ON")
+            logger.info("Autonomy enabled globally via /auto on (chat=%s).", event.chat_id)
+            await ctx.emit_log("NØX // Autonomy ON", source_chat_id=event.chat_id)
             await edit_or_reply(event, "**Autonomy ON.** Active Participant mode enabled.")
             return
 
         if sub == "off":
             cancelled = agent.stop_autonomous_immediately()
-            await ctx.emit_log(f"NØX // Autonomy OFF (cancelled `{cancelled}` task(s))")
+            logger.info("Autonomy disabled via /auto off | cancelled=%d | chat=%s", cancelled, event.chat_id)
+            await ctx.emit_log(
+                f"NØX // Autonomy OFF (cancelled `{cancelled}` task(s))",
+                source_chat_id=event.chat_id,
+            )
             await edit_or_reply(
                 event,
                 f"**Autonomy OFF.** Immediately halted autonomous replies and cancelled `{cancelled}` pending task(s).",
@@ -168,12 +174,18 @@ def setup(ctx: BotContext) -> None:
                 await edit_or_reply(event, str(exc))
                 return
             st = ctrl.pause(delta)
-            await ctx.emit_log(f"NØX // Autonomy paused until `{st.paused_until}`")
+            logger.info("Autonomy paused until %s (chat=%s).", st.paused_until, event.chat_id)
+            await ctx.emit_log(
+                f"NØX // Autonomy paused until `{st.paused_until}`",
+                source_chat_id=event.chat_id,
+            )
             await edit_or_reply(event, f"**Autonomy paused** until `{st.paused_until}`.")
             return
 
         if sub == "resume":
             ctrl.resume()
+            logger.info("Autonomy resumed via /auto resume (chat=%s).", event.chat_id)
+            await ctx.emit_log("NØX // Autonomy resumed", source_chat_id=event.chat_id)
             await edit_or_reply(event, "**Autonomy resumed.**")
             return
 
@@ -188,15 +200,16 @@ def setup(ctx: BotContext) -> None:
                         paused = "expired"
                 except ValueError:
                     pass
+            per_grp_label = f"{st.default_hourly_limit}/hr" if st.default_hourly_limit > 0 else "unlimited"
+            global_label = f"{st.global_hourly_limit}/hr" if st.global_hourly_limit > 0 else "unlimited"
             lines = [
                 "**Autonomous Agent Status**",
                 f"- **Global State:** `{'ON' if st.enabled else 'OFF'}` (`{st.mode}`)",
                 f"- **Paused:** `{paused}`",
                 f"- **Quiet Hours:** `{quiet}` (now quiet: `{ctrl.is_quiet_now()}`)",
-                f"- **Rate Limits:** `{st.default_hourly_limit}`/hr per group | `{st.global_hourly_limit}`/hr global",
+                f"- **Rate Limits:** `{per_grp_label}` per group | `{global_label}` global",
                 f"- **Active Groups:** `{len(enabled_groups)}`",
                 f"- **Reactions:** `{'ON' if ctx.settings.auto_reactions_enabled else 'OFF'}`",
-                f"- **Authorized participant pairs:** `{len(ctx.settings.auto_ai_authorized_participants)}`",
                 f"- **AI Provider:** `{ctx.settings.ai_provider}` (`{ctx.settings.ai_model}`)",
             ]
             await edit_or_reply(event, "\n".join(lines))
@@ -232,9 +245,10 @@ def setup(ctx: BotContext) -> None:
                 state = "ON" if g.enabled else "OFF"
                 mute = " [MUTED]" if g.muted else ""
                 count = ctrl.group_replies_this_hour(g.chat_id)
-                limit = g.hourly_limit or ctrl.state().default_hourly_limit
+                limit = g.hourly_limit if g.hourly_limit is not None else ctrl.state().default_hourly_limit
+                limit_str = str(limit) if limit > 0 else "unlimited"
                 lines.append(
-                    f"- **{g.title}** (`{g.chat_id}`): {state}{mute} | replies `{count}/{limit}` this hr"
+                    f"- **{g.title}** (`{g.chat_id}`): {state}{mute} | replies `{count}/{limit_str}` this hr"
                 )
             await edit_or_reply(event, "\n".join(lines))
             return
@@ -247,22 +261,27 @@ def setup(ctx: BotContext) -> None:
             chat = await event.get_chat()
             title = format_display_name(chat, fallback=str(event.chat_id))
             if action == "on":
-                if not any(chat_id == event.chat_id for chat_id, _ in ctx.settings.auto_ai_authorized_participants):
-                    await edit_or_reply(event, "NØX // No authorized participants configured for this group. See docs/INSTINCT.md.")
-                    return
                 g = ctrl.set_group_enabled(event.chat_id, title, True)
+                logger.info("Autonomy enabled for group %r (%s).", g.title, g.chat_id)
+                await ctx.emit_log(f"NØX // Group autonomy ON: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
                 await edit_or_reply(event, f"Autonomous mode **ON** for **{g.title}**.")
                 return
             if action == "off":
                 g = ctrl.set_group_enabled(event.chat_id, title, False)
+                logger.info("Autonomy disabled for group %r (%s).", g.title, g.chat_id)
+                await ctx.emit_log(f"NØX // Group autonomy OFF: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
                 await edit_or_reply(event, f"Autonomous mode **OFF** for **{g.title}**.")
                 return
             if action == "mute":
                 g = ctrl.set_group_muted(event.chat_id, title, True)
+                logger.info("Group muted: %r (%s).", g.title, g.chat_id)
+                await ctx.emit_log(f"NØX // Group MUTED: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
                 await edit_or_reply(event, f"Muted autonomous replies in **{g.title}**.")
                 return
             if action == "unmute":
                 g = ctrl.set_group_muted(event.chat_id, title, False)
+                logger.info("Group unmuted: %r (%s).", g.title, g.chat_id)
+                await ctx.emit_log(f"NØX // Group UNMUTED: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
                 await edit_or_reply(event, f"Unmuted autonomous replies in **{g.title}**.")
                 return
             if action == "status":
@@ -272,13 +291,14 @@ def setup(ctx: BotContext) -> None:
                         event, f"**{title}**: not configured (defaults to OFF). Use `/auto group on`."
                     )
                     return
-                limit = g.hourly_limit or ctrl.state().default_hourly_limit
+                limit = g.hourly_limit if g.hourly_limit is not None else ctrl.state().default_hourly_limit
+                limit_str = str(limit) if limit > 0 else "unlimited"
                 count = ctrl.group_replies_this_hour(g.chat_id)
                 await edit_or_reply(
                     event,
                     f"**Group `{g.title}`** (`{g.chat_id}`)\n"
                     f"- **Enabled:** `{g.enabled}` | **Muted:** `{g.muted}`\n"
-                    f"- **Replies this hour:** `{count}/{limit}`",
+                    f"- **Replies this hour:** `{count}/{limit_str}`",
                 )
                 return
             await edit_or_reply(event, "Usage: `/auto group <on|off|status|mute|unmute>`")
@@ -286,21 +306,31 @@ def setup(ctx: BotContext) -> None:
 
         if sub == "limit":
             if len(tokens) < 2:
-                await edit_or_reply(event, "Usage: `/auto limit <number>`")
+                await edit_or_reply(event, "Usage: `/auto limit <number | off>`")
                 return
             try:
-                st = ctrl.set_hourly_limit(int(tokens[1]))
+                raw_lim = tokens[1].strip().lower()
+                val = 0 if raw_lim in {"off", "none", "unlimited"} else int(raw_lim)
+                st = ctrl.set_hourly_limit(val)
             except ValueError as exc:
                 await edit_or_reply(event, str(exc))
                 return
+            lim_label = f"**{st.default_hourly_limit}** replies/hour" if st.default_hourly_limit > 0 else "**unlimited**"
+            logger.info("Default per-group hourly limit updated to %d.", st.default_hourly_limit)
+            await ctx.emit_log(
+                f"NØX // Hourly group limit set to `{st.default_hourly_limit or 'unlimited'}`",
+                source_chat_id=event.chat_id,
+            )
             await edit_or_reply(
-                event, f"Default per-group limit set to **{st.default_hourly_limit}** replies/hour."
+                event, f"Default per-group limit set to {lim_label}."
             )
             return
 
         if sub == "quiet":
             if len(tokens) >= 2 and tokens[1].lower() == "off":
                 ctrl.clear_quiet_hours()
+                logger.info("Quiet hours disabled.")
+                await ctx.emit_log("NØX // Quiet hours OFF", source_chat_id=event.chat_id)
                 await edit_or_reply(event, "Quiet hours disabled.")
                 return
             if len(tokens) < 3:
@@ -311,11 +341,16 @@ def setup(ctx: BotContext) -> None:
             except ValueError as exc:
                 await edit_or_reply(event, str(exc))
                 return
+            logger.info("Quiet hours set to %s - %s.", st.quiet_start, st.quiet_end)
+            await ctx.emit_log(
+                f"NØX // Quiet hours set to `{st.quiet_start}` - `{st.quiet_end}`",
+                source_chat_id=event.chat_id,
+            )
             await edit_or_reply(event, f"Quiet hours set to `{st.quiet_start}` - `{st.quiet_end}`.")
             return
 
         if sub == "memory":
-            if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
+            if not ctx.is_control_chat(event):
                 await edit_or_reply(event, "NØX // Memory controls are restricted to operator control chats.")
                 return
             mem_sub = tokens[1].lower() if len(tokens) >= 2 else "status"
@@ -367,6 +402,8 @@ def setup(ctx: BotContext) -> None:
         if sub == "reset":
             if len(tokens) >= 2 and tokens[1].lower() == "confirm":
                 ctrl.reset_all()
+                logger.info("Autonomy state reset via /auto reset confirm.")
+                await ctx.emit_log("NØX // Autonomy state reset (memories preserved)", source_chat_id=event.chat_id)
                 await edit_or_reply(
                     event,
                     "**Autonomy state reset** (group monitoring cleared, global mode ready, memories preserved).",

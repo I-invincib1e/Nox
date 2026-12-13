@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from datetime import datetime, timezone
 
 from telethon.sessions import StringSession
+from telethon.tl.types import Channel, ChatPhotoEmpty
 
 from telebot.client import create_client, main
 from telebot.config import Settings
-from telebot.utils.telegram import message_link, split_command_args, split_message
+from telebot.utils.telegram import message_link, resolve_chat, split_command_args, split_message
 
 
 def test_split_message_respects_boundaries() -> None:
@@ -57,3 +59,40 @@ def test_cli_main_reports_missing_config(tmp_path: Path, monkeypatch, capsys) ->
     assert code == 1
     assert "Configuration error:" in captured.err
     assert "my.telegram.org" in captured.err
+
+
+async def test_resolve_chat_supports_tme_links_and_dialog_refresh() -> None:
+    chan = Channel(
+        id=9001,
+        title="My Log Channel",
+        photo=ChatPhotoEmpty(),
+        date=datetime.now(timezone.utc),
+        username="mylogchan",
+    )
+
+    class _LazyClient:
+        def __init__(self) -> None:
+            self.refreshed = False
+
+        async def get_dialogs(self, limit: int = 100):
+            self.refreshed = True
+            return []
+
+        async def get_entity(self, lookup):
+            if not self.refreshed:
+                raise ValueError("not cached yet")
+            if lookup in (-1000000009001, "@mylogchan"):
+                return chan
+            raise KeyError(lookup)
+
+    client = _LazyClient()
+    pid, title = await resolve_chat(client, "https://t.me/c/9001/12")
+    assert pid == -1000000009001
+    assert title == "My Log Channel"
+
+    pid2, title2 = await resolve_chat(client, "https://t.me/mylogchan/4")
+    assert pid2 == -1000000009001
+    assert title2 == "My Log Channel"
+
+    pid3, _ = await resolve_chat(client, "9001")
+    assert pid3 == -1000000009001

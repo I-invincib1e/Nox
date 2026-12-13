@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
+import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from telethon.errors import FloodWaitError
+
 from telebot.config import Settings
+from telebot.logging_setup import redact_secrets, sanitize_preview
 from telebot.services.ai import AIService
 from telebot.storage import Storage
-from telebot.utils.telegram import edit_or_reply
+from telebot.utils.telegram import edit_or_reply, split_message
 from telebot.utils.animation import AnimationPacer
 
 logger = logging.getLogger(__name__)
@@ -109,8 +114,9 @@ class CommandRegistry:
         *,
         strict_owner_only: bool = False,
         authenticated_owner_id: int | None = None,
+        log_chat_id: int | None = None,
     ) -> bool:
-        """Authenticate the running account or a configured operator in a direct DM.
+        """Authenticate the running account (including owned channel posts) or a DM operator.
 
         owner_only is retained for plugin compatibility. Both trusted identities
         may administer NØX; no incoming group message can execute a command.
@@ -118,29 +124,56 @@ class CommandRegistry:
         if authenticated_owner_id is None:
             return False
         sender_id = getattr(event, "sender_id", None)
+        chat_id = getattr(event, "chat_id", None)
+        is_group_or_channel = bool(
+            getattr(event, "is_channel", False) or getattr(event, "is_group", False)
+        )
         if getattr(event, "out", False):
-            return sender_id == authenticated_owner_id
+            if sender_id == authenticated_owner_id:
+                return True
+            if is_group_or_channel and chat_id is not None and sender_id in (None, chat_id):
+                return True
+            return False
+        if (
+            log_chat_id is not None
+            and chat_id == log_chat_id
+            and is_group_or_channel
+            and not getattr(getattr(event, "message", event), "fwd_from", None)
+            and sender_id in (None, chat_id, authenticated_owner_id)
+        ):
+            chat = getattr(event, "chat", None)
+            if chat is None or getattr(chat, "creator", False):
+                return True
         return (
             sender_id is not None
             and sender_id in owner_ids
             and getattr(event, "is_private", False) is True
             and not getattr(event, "is_group", False)
             and not getattr(event, "is_channel", False)
-            and getattr(event, "chat_id", None) == sender_id
+            and chat_id == sender_id
         )
 
     @staticmethod
     def is_private_control_chat(
-        event: Any, owner_ids: tuple[int, ...], authenticated_owner_id: int | None
+        event: Any,
+        owner_ids: tuple[int, ...],
+        authenticated_owner_id: int | None,
+        *,
+        log_chat_id: int | None = None,
     ) -> bool:
-        """Restrict confidential output to Saved Messages or an operator DM."""
+        """Restrict confidential output to Saved Messages, operator DM, or configured log channel."""
         if not CommandRegistry.is_authorized(
-            event, owner_ids, authenticated_owner_id=authenticated_owner_id
+            event,
+            owner_ids,
+            authenticated_owner_id=authenticated_owner_id,
+            log_chat_id=log_chat_id,
         ):
             return False
+        chat_id = getattr(event, "chat_id", None)
+        if log_chat_id is not None and chat_id == log_chat_id:
+            return True
         if not getattr(event, "is_private", False) or getattr(event, "is_group", False) or getattr(event, "is_channel", False):
             return False
-        chat_id = getattr(event, "chat_id", None)
         return chat_id == authenticated_owner_id or chat_id in owner_ids
 
     async def dispatch(self, ctx: BotContext, event: Any) -> bool:
@@ -150,20 +183,86 @@ class CommandRegistry:
             return False
 
         spec, args = parsed
-        if not self.is_authorized(
+        log_chat_id = ctx.get_log_chat_id()
+        authorized = self.is_authorized(
             event,
             ctx.settings.owner_ids,
             strict_owner_only=spec.owner_only,
             authenticated_owner_id=ctx.owner_id,
-        ):
+            log_chat_id=log_chat_id,
+        )
+        if not authorized and spec.name == "logc" and ctx.owner_id is not None:
+            is_group_or_channel = bool(
+                getattr(event, "is_channel", False) or getattr(event, "is_group", False)
+            )
+            sender_id = getattr(event, "sender_id", None)
+            chat_id = getattr(event, "chat_id", None)
+            if (
+                is_group_or_channel
+                and not getattr(getattr(event, "message", event), "fwd_from", None)
+                and sender_id in (None, chat_id, ctx.owner_id)
+            ):
+                chat = getattr(event, "chat", None)
+                if chat is None and callable(getattr(event, "get_chat", None)):
+                    chat = await event.get_chat()
+                authorized = bool(getattr(chat, "creator", False))
+
+        if not authorized:
+            if getattr(event, "out", False) or getattr(event, "chat_id", None) == log_chat_id:
+                logger.info(
+                    "Ignored command %s in chat=%s (out=%s sender_id=%s group=%s channel=%s)",
+                    spec.name,
+                    getattr(event, "chat_id", None),
+                    getattr(event, "out", False),
+                    getattr(event, "sender_id", None),
+                    getattr(event, "is_group", False),
+                    getattr(event, "is_channel", False),
+                )
             return False
 
+        chat_id = getattr(event, "chat_id", None)
+        sender_id = getattr(event, "sender_id", None)
+        is_out = bool(getattr(event, "out", False))
+        t0 = time.perf_counter()
+        logger.debug(
+            "Command invoked | cmd=%s%s | chat=%s | sender=%s | out=%s | args=%r",
+            ctx.settings.command_prefix,
+            spec.name,
+            chat_id,
+            sender_id,
+            is_out,
+            sanitize_preview(args, max_len=64),
+        )
         try:
             await spec.handler(ctx, event, args)
-        except Exception as exc:
-            logger.exception("Error executing command %s%s", ctx.settings.command_prefix, spec.name)
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.info(
+                "Command ok | cmd=%s%s | chat=%s | sender=%s | out=%s | elapsed=%.1fms",
+                ctx.settings.command_prefix,
+                spec.name,
+                chat_id,
+                sender_id,
+                is_out,
+                elapsed_ms,
+            )
             await ctx.emit_log(
-                f"NØX // Command `{ctx.settings.command_prefix}{spec.name}` error: `{exc}`"
+                f"NØX // CMD `{ctx.settings.command_prefix}{spec.name}` | chat=`{chat_id}` | `{elapsed_ms:.0f}ms`",
+                source_chat_id=chat_id,
+                verbose_only=True,
+            )
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.exception(
+                "Command failed | cmd=%s%s | chat=%s | sender=%s | elapsed=%.1fms",
+                ctx.settings.command_prefix,
+                spec.name,
+                chat_id,
+                sender_id,
+                elapsed_ms,
+            )
+            await ctx.emit_log(
+                f"NØX // Command `{ctx.settings.command_prefix}{spec.name}` error (`{chat_id}`): `{exc}`",
+                source_chat_id=chat_id,
             )
             await edit_or_reply(
                 event,
@@ -227,15 +326,64 @@ class BotContext:
         """Return True if text parses as a registered command."""
         return self.registry.parse(text, self.settings.command_prefixes) is not None
 
-    async def emit_log(self, text: str) -> bool:
+    def get_log_chat_id(self) -> int | None:
+        """Return the configured operational log channel ID, if set."""
+        target = self.storage.get_log_chat()
+        return target[0] if target is not None else None
+
+    def is_control_chat(self, event: Any) -> bool:
+        """Return True when event is in Saved Messages, an operator DM, or the log channel."""
+        return self.registry.is_private_control_chat(
+            event,
+            self.settings.owner_ids,
+            self.owner_id,
+            log_chat_id=self.get_log_chat_id(),
+        )
+
+    def is_log_channel_verbose(self) -> bool:
+        """Return whether verbose operational telemetry is mirrored to the log channel."""
+        return self.storage.get_log_verbose(default=self.settings.log_channel_verbose)
+
+    async def emit_log(
+        self,
+        text: str,
+        *,
+        source_chat_id: int | None = None,
+        verbose_only: bool = False,
+    ) -> bool:
         """Send an operational log line to the configured log channel, if set."""
+        if verbose_only and not self.is_log_channel_verbose():
+            return False
         target = self.storage.get_log_chat()
         if target is None or not hasattr(self.client, "send_message"):
             return False
         log_chat_id, _ = target
+        if source_chat_id is not None and source_chat_id == log_chat_id:
+            return False
+
+        safe_text = redact_secrets(text)
+        chunks = split_message(safe_text)
+        supports_parse_mode = False
         try:
-            await self.client.send_message(log_chat_id, text)
+            supports_parse_mode = "parse_mode" in inspect.signature(self.client.send_message).parameters
+        except (TypeError, ValueError):
+            supports_parse_mode = False
+
+        try:
+            for chunk in chunks:
+                try:
+                    await self.client.send_message(log_chat_id, chunk)
+                except FloodWaitError:
+                    raise
+                except Exception:
+                    if supports_parse_mode:
+                        await self.client.send_message(log_chat_id, chunk, parse_mode=None)
+                    else:
+                        raise
             return True
+        except FloodWaitError as exc:
+            logger.warning("Skipped log channel emit due to FloodWait (%ss) for chat %s.", exc.seconds, log_chat_id)
+            return False
         except Exception as exc:
             logger.warning("Failed sending log message to %s: %s", log_chat_id, exc)
             return False

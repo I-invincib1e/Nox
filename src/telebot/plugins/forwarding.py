@@ -245,6 +245,13 @@ def setup(ctx: BotContext) -> None:
             for msg in sent_items:
                 if msg is not None and getattr(msg, "id", None) is not None:
                     recent_forwarded.append((target_chat_id, msg.id))
+            logger.info(
+                "Forwarded message | source=%r (%s) -> target=%s | msg_id=%s",
+                source_title,
+                event.chat_id,
+                target_chat_id,
+                event.id,
+            )
         finally:
             in_flight_forwards[in_flight_key] -= 1
             if in_flight_forwards[in_flight_key] <= 0:

@@ -10,7 +10,7 @@ def setup(ctx):
                      description="Play a finite fictional terminal animation.",
                      usage=f"{ctx.settings.command_prefix}{name}")
         async def demo(ctx, event, args):
-            if not ctx.registry.is_private_control_chat(event, ctx.settings.owner_ids, ctx.owner_id):
+            if not ctx.is_control_chat(event):
                 await edit_or_reply(event, "NØX // Visual demos are restricted to control chats.")
                 return
             await play_terminal(ctx, event, demo_frames(name))

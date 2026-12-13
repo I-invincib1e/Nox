@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from telebot.memory.database import MemoryDatabase, MemoryRecord
 from telebot.memory.retrieval import MemoryRetriever, ScoredMemory
 from telebot.services.ai import AIService
+
+logger = logging.getLogger(__name__)
 
 
 class MemoryManager:
@@ -47,7 +51,7 @@ class MemoryManager:
         embedding: list[float] | None = None
         if compute_embedding and self.ai is not None:
             embedding = await self.ai.embed(f"{topic}: {content}" if topic else content)
-        return self.db.insert_memory(
+        rec = self.db.insert_memory(
             scope=scope,
             content=content,
             chat_id=chat_id,
@@ -58,6 +62,15 @@ class MemoryManager:
             provenance=provenance,
             embedding=embedding,
         )
+        logger.info(
+            "Memory saved | id=#%d | scope=%s | chat=%s | topic=%r | embedded=%s",
+            rec.id,
+            rec.scope,
+            rec.chat_id,
+            rec.topic,
+            bool(embedding),
+        )
+        return rec
 
     async def search(
         self,
@@ -68,18 +81,29 @@ class MemoryManager:
         scopes: tuple[str, ...] | None = None,
         limit: int = 5,
     ) -> list[ScoredMemory]:
-        return await self.retriever.search(
+        t0 = time.perf_counter()
+        hits = await self.retriever.search(
             query,
             chat_id=chat_id,
             include_personal=include_personal,
             scopes=scopes,
             limit=limit,
         )
+        logger.debug(
+            "Memory search | chat=%s | personal=%s | hits=%d | elapsed=%.1fms",
+            chat_id,
+            include_personal,
+            len(hits),
+            (time.perf_counter() - t0) * 1000.0,
+        )
+        return hits
 
     def forget(self, query: str, *, scopes: tuple[str, ...] | None = None) -> int:
         if not query.strip():
             return 0
-        return self.db.delete_memories_matching(query, scopes=scopes)
+        deleted = self.db.delete_memories_matching(query, scopes=scopes)
+        logger.info("Memory forget | query=%r | deleted=%d", query.strip()[:60], deleted)
+        return deleted
 
     def stats(self) -> dict[str, int]:
         return self.db.memory_counts_by_scope()

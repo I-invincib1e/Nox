@@ -25,7 +25,8 @@ A modular Telegram MTProto userbot built with **Python** (`>=3.11`, verified on 
 
 ## Features Overview
 
-- **Dual-Prefix Command Dispatcher (`.` and `/`)**: Runs owner commands from Saved Messages or any chat using `.` or `/` prefixes (`COMMAND_PREFIXES=.,/`), with strict `owner_only=True` isolation for sensitive autonomy controls (`/boot`, `/auto`).
+- **Dual-Prefix Command Dispatcher (`.` and `/`)**: Runs owner commands from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup using `.` or `/` prefixes (`COMMAND_PREFIXES=.,/`), with `owner_only=True` isolation for sensitive controls (`/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`).
+- **Rotating UTF-8 Logging & Operational Log Channel (`.logc`, `.logs`)**: Redacts API keys/hashes/sessions automatically across stderr, `data/logs/telebot.log`, and Telegram log-channel telemetry, with live `.logs` tailing/level control and `.logc verbose` toggling.
 - **Dynamic Plugin Loader**: Automatically discovers and initializes all modules in `src/telebot/plugins/` at startup via `setup(ctx)` with per-plugin error isolation.
 - **Autonomous AI Companion (`/boot`, `/auto`)**:
   - **Private Mode** (`.ai` / `/ai`): Personal assistant with access to `personal` + `global` long-term memory, workspace files, web search, notes, and multimodal attachments (images, PDFs, voice/audio, code/text files).
@@ -55,20 +56,22 @@ Telebot/
 │   └── system_prompt.md                 # Personal Autonomous AI Agent identity & policy prompt
 ├── data/                                # Runtime state & sessions (gitignored)
 │   ├── <SESSION_NAME>.session           # Telethon MTProto SQLite session
-│   ├── userbot.db                       # AFK, forwarding, watch, archive, and autoreply state
+│   ├── userbot.db                       # AFK, forwarding, watch, archive, autoreply, and log channel state
 │   ├── memory.db                        # Layered memories, global autonomy state, and group settings
+│   ├── logs/telebot.log                 # Rotating UTF-8 runtime log (secrets automatically redacted)
 │   ├── conversations/                   # Per-chat JSONL conversation logs (<chat_id>.jsonl)
 │   └── notes/                           # Markdown notes created by the `note_writer` tool
 ├── src/telebot/
 │   ├── config.py                        # Validated Settings dataclass loaded from .env & prompt file
 │   ├── client.py                        # Telethon client lifecycle, login prompt, and startup boot
-│   ├── commands.py                      # CommandRegistry, BotContext, multi-prefix & owner-only auth
+│   ├── commands.py                      # CommandRegistry, BotContext, control-chat auth & log channel emitter
+│   ├── logging_setup.py                 # UTF-8 console + rotating file logging, redaction & log tailing
 │   ├── plugins_loader.py                # Auto-discovery of src/telebot/plugins/*.py
 │   ├── storage.py                       # SQLite persistence for core userbot rules & AFK state
 │   ├── agent/
 │   │   ├── actions.py                   # Guarded INSTINCT actions (IGNORE/HOLD/REPLY/REACT + emoji allowlist)
 │   │   ├── controller.py                # Model-independent AutonomyController, quiet hours & limits
-│   │   ├── core.py                      # AgentCore: per-group queues, participant gate, one-turn HOLD
+│   │   ├── core.py                      # AgentCore: per-group queues, one-turn HOLD, reaction & reply guards
 │   │   ├── decision_engine.py           # Group relevance evaluation & bounded tool-calling loop
 │   │   ├── permissions.py               # PermissionLevel (1-3) & workspace path boundary checks
 │   │   └── tool_registry.py             # Schema validation, timeouts, permission & output caps
@@ -82,30 +85,32 @@ Telebot/
 │   │   └── builtin.py                   # Level 1/2 tools (memory, web search/reader, files, notes)
 │   ├── utils/
 │   │   ├── animation.py                 # Finite NØX radar & terminal demo frame renderers
-│   │   ├── telegram.py                  # Message splitting, safe edit/reply, entity resolution, links
-│   │   └── telegram_animation.py        # Shared FloodWait-safe paced edit runner (max 5 frames)
+│   │   ├── telegram.py                  # Message splitting, safe edit/reply, t.me link & entity resolution
+│   │   └── telegram_animation.py        # Shared FloodWait-safe paced edit runner (max 5 frames, plain_final)
 │   └── plugins/
 │       ├── core.py                      # .ping, .alive, .help, .id
 │       ├── afk.py                       # .afk, .unafk, cooldown responder & auto-clear
 │       ├── forwarding.py                # .fwd and .archive rules + loop-safe forwarding
 │       ├── monitor.py                   # .watch keyword/regex monitor + alerts
 │       ├── ai_assistant.py              # .ai, /model, .sum/.summarize, .draft, .autoreply
-│       ├── boot_and_auto.py             # /boot and /auto commands + authorized group listener
-│       ├── channels.py                  # .logc (log channel) and .gactive (active group manager)
+│       ├── boot_and_auto.py             # /boot and /auto commands + autonomous group listener
+│       ├── channels.py                  # .logc (log channel), .logs (log inspector), and .gactive
 │       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
 │       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
-├── docs/                                # AWAKENING.md, INSTINCT.md, ANIMATIONS.md design notes
+├── docs/                                # AWAKENING, INSTINCT, ANIMATIONS, CORE_PSYCHOLOGY_AND_PHILOSOPHY, JOURNAL
 └── tests/
     ├── test_actions.py                  # INSTINCT action parser & reaction allowlist tests
     ├── test_agent_autonomy.py           # /boot, /auto, /model, memory boundaries, tool guards
     ├── test_ai_service.py               # OpenAI, Gemini, Ollama, fallback & list_models tests
-    ├── test_animation.py                # Animation pacing, concurrency lock & FloodWait tests
+    ├── test_animation.py                # Animation pacing, concurrency lock, plain_final & FloodWait tests
+    ├── test_channels.py                 # .logc, .gactive, owned channel & anonymous-admin supergroup tests
     ├── test_commands.py                 # Prefix parsing, aliases, private control boundary
     ├── test_config.py                   # Settings validation, env overrides, provider defaults
+    ├── test_logging.py                  # Rotating file logs, secret redaction, .logs & .logc verbose tests
     ├── test_plugins.py                  # End-to-end tests for core, afk, forwarding, watch, AI
     ├── test_plugins_loader.py           # Plugin discovery & broken-plugin isolation
     ├── test_storage.py                  # SQLite persistence & deduplication tests
-    └── test_utils.py                    # Message splitting, arg parsing, client factory, CLI checks
+    └── test_utils.py                    # Message splitting, arg parsing, t.me resolution, CLI checks
 ```
 
 ---
@@ -177,8 +182,12 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `DATABASE_PATH` | `data/userbot.db` | SQLite path for AFK, forwarding, watch, archive, and autoreply rules |
 | `MEMORY_DATABASE_PATH` | `data/memory.db` | SQLite path for agent memory and autonomy state |
 | `AGENT_WORKSPACE_DIR` | `.` | Root directory permitted for `workspace_file_reader` and `note_writer` |
-| `LOG_LEVEL` | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
-| `OWNER_IDS` | `""` | Trusted operator Telegram numeric IDs granted command authority in direct DMs only (`Saved Messages` and operator DMs) |
+| `LOG_LEVEL` | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `LOG_FILE` | `data/logs/telebot.log` | Rotating UTF-8 log file path (`off` / `none` to disable) |
+| `LOG_MAX_BYTES` | `5242880` | Max bytes per log file before rotation |
+| `LOG_BACKUP_COUNT` | `5` | Number of rotated log backups to keep |
+| `LOG_CHANNEL_VERBOSE` | `false` | Default verbosity for mirroring granular traces (`HOLD`, `IGNORE`, commands) to the `.logc` channel |
+| `OWNER_IDS` | `""` | Trusted operator Telegram numeric IDs granted command authority in direct DMs (`Saved Messages` and operator DMs) |
 | `AFK_COOLDOWN_SECONDS` | `300` | Per-chat cooldown between AFK auto-replies |
 | `AFK_AUTO_CLEAR` | `true` | Automatically clear AFK when you send a non-command outgoing message |
 | `ALERT_TARGET` | `me` | Destination for `.watch` alerts (`me` = Saved Messages, chat ID, or `@username`) |
@@ -187,7 +196,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `AI_API_KEY` | `""` | API key for Gemini or OpenAI-compatible endpoint |
 | `AI_BASE_URL` | *(per provider)* | Optional endpoint override |
 | `AI_MODEL` | *(per provider)* | Primary model ID or Gemini shortcut (defaults: `gemini-2.5-flash`, `gpt-4o-mini`, `llama3.2`) |
-| `AI_FALLBACK_MODELS` | `gemini-3.8-flash,gemini-3.5-flash,gemini-2.5-flash-lite` (for `gemini`) | Comma-separated fallback models retried automatically on `429`/`5xx`/`404`/timeout (`off` to disable) |
+| `AI_FALLBACK_MODELS` | `gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-flash-lite-latest` (for `gemini`) | Comma-separated fallback models retried automatically on `429`/`5xx`/`404`/timeout (`off` to disable) |
 | `AI_EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model used by semantic memory (`embedContent`) |
 | `AI_SYSTEM_PROMPT_FILE` | `prompts/system_prompt.md` | Markdown file loaded as the agent system prompt |
 | `AI_SYSTEM_PROMPT` | *(concise fallback)* | Fallback prompt if `AI_SYSTEM_PROMPT_FILE` is unset |
@@ -196,10 +205,10 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `AI_TIMEOUT_SECONDS` | `30` | HTTP request timeout in seconds (`>= 1`) |
 | `AI_AUTOREPLY_COOLDOWN` | `20` | Minimum seconds between `.autoreply` responses per chat |
 | `AUTO_BOOT_ON_START` | `true` | Initialize `AgentCore` automatically on startup |
-| `AUTO_DEFAULT_HOURLY_LIMIT` | `5` | Default autonomous replies per hour per group |
-| `AUTO_GLOBAL_HOURLY_LIMIT` | `20` | Global autonomous replies per hour across all groups |
-| `AUTO_GROUP_COOLDOWN_SECONDS` | `15` | Minimum seconds between autonomous replies in the same group |
-| `AUTO_AI_AUTHORIZED_PARTICIPANTS` | `""` | Explicit `chat_id:user_id` allowlist required for group AI ingestion (empty = group AI blocked) |
+| `AUTO_DEFAULT_HOURLY_LIMIT` | `0` | Default autonomous replies per hour per group (`0` = unlimited) |
+| `AUTO_GLOBAL_HOURLY_LIMIT` | `0` | Global autonomous replies per hour across all groups (`0` = unlimited) |
+| `AUTO_GROUP_COOLDOWN_SECONDS` | `0` | Minimum seconds between autonomous replies in the same group (`0` = no cooldown) |
+| `AUTO_AI_AUTHORIZED_PARTICIPANTS` | `""` | Optional legacy `chat_id:user_id` list (no longer blocks human participants in active groups) |
 | `AUTO_REACTIONS_ENABLED` | `false` | Permit INSTINCT emoji reactions (`👍`, `❤️`, `🔥`, `👏`, `🤔`, `👀`, `⚡`, `🙏`) in authorized groups |
 
 ---
@@ -251,13 +260,11 @@ Your agent identity lives in [`prompts/system_prompt.md`](prompts/system_prompt.
 
 ## The `/boot` Sequence
 
-Running `/boot` (owner-only) executes a live 4-stage edit sequence (`12%` → `58%` → `91%` → final) that:
+Running `/boot` (owner-only) executes a live 4-stage edit sequence (`NEURAL AWAKENING` → `CORTEX` → `UPLINK` → final emblem) that:
 1. Reloads `.env` and `prompts/system_prompt.md`
 2. Updates `AIService`, `AutonomyController`, `MemoryManager`, and `DecisionEngine`
 3. Verifies SQLite connectivity (`userbot.db` and `memory.db`), prompt file readability, plugin load health, and live AI API reachability (`AIService.health_check()`)
-4. Replaces the message with **only** the Braille emblem (diagnostics are logged to the terminal):
-   - **White (` ```text ` block)** when **all** real checks pass
-   - **Red (` ```diff ` `-`-prefixed block)** if **any** check fails in reality (bad/missing API key, unreachable model, missing prompt file, `.env` `ConfigError`, DB failure, or failed plugin)
+4. Clears the code-block entity (`plain_final=True`) on the final frame so Telegram renders clean plain-text Braille art without a copy header (`NØX // DEGRADED` is appended only if a real check fails; diagnostics are logged to `data/logs/telebot.log` and the configured `.logc` channel)
 
 ---
 
@@ -279,7 +286,7 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `/auto groups` | List all configured groups, `ON/OFF`, mute status, and hourly reply counts |
 | `/auto group on \| off \| status` | Enable, disable, or inspect autonomy in the current group |
 | `/auto group mute \| unmute` | Temporarily mute or unmute autonomous replies in the current group |
-| `/auto limit <N>` | Set default max autonomous replies per hour per group (`1`–`100`) |
+| `/auto limit <N \| off>` | Set default max autonomous replies per hour per group (`0`/`off` for unlimited, or `1`–`1000`) |
 | `/auto quiet <HH:MM> <HH:MM>` | Set 24-hour quiet window (supports overnight wrap-around like `23:00 08:00`) |
 | `/auto quiet off` | Disable quiet hours |
 | `/auto memory status` | Show memory counts (`personal`, `group`, `global`) and DB path |
@@ -287,8 +294,9 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `/auto memory forget <query>` | Delete matching memories from SQLite |
 | `/auto reset` | Prompt confirmation; run `/auto reset confirm` to reset group/autonomy settings |
 | `/auto help` | Show `/boot` and `/auto` command summary |
-| `.logc <channel_or_group_id \| here \| me \| status \| off>` | Set, test, inspect, or clear the operational log channel/group *(owner-only)* |
-| `.gactive <group_id \| here \| @username> [user_ids...]` | Activate a group (and optionally authorize participant user IDs in `.env`); supports `off`, `clear`, `status`, and `list` *(owner-only)* |
+| `.logc <channel_or_group_id \| here \| me \| status \| verbose <on\|off> \| off>` | Set, test, inspect, toggle verbose tracing, or clear the operational log channel/group *(owner-only)* |
+| `.logs [N \| errors [N] \| warn [N] \| level [LVL] \| clear]` | Tail/filter `data/logs/telebot.log`, clear logs, or switch runtime `LOG_LEVEL` live *(owner-only, control chats only)* |
+| `.gactive <group_id \| here \| @username>` | Activate a group (`off`, `clear`, `status`, and `list` also supported; optional participant IDs accepted) *(owner-only)* |
 | `/health` | Show NØX Vital Signs radar diagnostics in control chats (alias: `/nox`; pass `static` to skip animation) |
 | `/matrix \| /glitch \| /decrypt` | Play finite owner-only visual terminal animations in control chats |
 
@@ -359,7 +367,7 @@ All AI tool calls pass through `ToolRegistry` (`src/telebot/agent/tool_registry.
   - `webpage_reader` blocks non-HTTP(S) schemes and rejects `localhost`, `.local`, `.internal`, loopback, link-local, and private IP ranges (SSRF protection).
   - `memory_save` rejects `scope="personal"` whenever `is_private_owner=False`.
   - Every tool executes under `asyncio.wait_for(..., timeout=...)` and truncates output to `max_output_chars`.
-  - `/boot` and `/auto` enforce `owner_only=True` (`event.out == True` and `sender_id == ctx.owner_id`).
+  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
 
 ---
 
@@ -401,12 +409,13 @@ Test coverage spans:
 - Command parsing, dual prefixes, `owner_only` enforcement, and error isolation (`tests/test_commands.py`)
 - Dynamic plugin discovery & error isolation (`tests/test_plugins_loader.py`)
 - Gemini/OpenAI/Ollama adapters, multimodal `inlineData`, embeddings, and `health_check()` (`tests/test_ai_service.py`, `tests/test_agent_autonomy.py`)
-- `/boot` 4-stage sequence + white/red Braille status cards, `/auto` controls, quiet hours, `/auto off` immediate cancellation, tool permissions, and workspace/SSRF guards (`tests/test_agent_autonomy.py`)
+- `/boot` 4-stage sequence + plain Braille emblem, `/auto` controls, quiet hours, `/auto off` immediate cancellation, shutdown state preservation, tool permissions, and workspace/SSRF guards (`tests/test_agent_autonomy.py`)
+- Channel/supergroup authorization, `.logc`, `.logs`, `.gactive`, and rotating UTF-8 secret-redacting logging (`tests/test_channels.py`, `tests/test_logging.py`)
 - Core, AFK, forwarding, archiving, keyword watch, and AI assistant plugins (`tests/test_plugins.py`, `tests/test_utils.py`)
 
 ---
 
 ## Operational Safety Notes
 
-- Telegram strictly limits automated messaging on user accounts. Keep per-group limits (`AUTO_DEFAULT_HOURLY_LIMIT`), cooldowns (`AUTO_GROUP_COOLDOWN_SECONDS`, `AI_AUTOREPLY_COOLDOWN`, `AFK_COOLDOWN_SECONDS`), and explicit per-group opt-in (`/auto group on`) enabled.
-- Never commit `.env` or `data/*.session` files to version control; both are excluded in `.gitignore`.
+- Telegram strictly limits automated messaging on user accounts. Keep per-group opt-in (`/auto group on` or `.gactive`) active only in intended groups, and set `/auto limit <N>` or `AUTO_GROUP_COOLDOWN_SECONDS` / `AFK_COOLDOWN_SECONDS` as needed for busy rooms.
+- Never commit `.env`, `data/*.session`, `data/*.db`, or `data/logs/*.log` files to version control; all are excluded in `.gitignore`.

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -12,6 +14,8 @@ from telebot.agent.permissions import (
     PermissionLevel,
     ToolRunContext,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ToolExecutionError(RuntimeError):
@@ -82,32 +86,80 @@ class ToolRegistry:
     ) -> str:
         spec = self.get(name)
         if spec is None:
+            logger.warning("Tool rejected (unknown) | tool=%r | chat=%s", name, ctx.chat_id)
             raise ToolExecutionError(f"Unknown tool: {name!r}")
 
         if not ctx.is_private_owner and spec.name in {"workspace_file_reader", "note_writer", "memory_save", "webpage_reader"}:
+            logger.warning(
+                "Tool denied (private-only) | tool=%s | chat=%s", spec.name, ctx.chat_id
+            )
             raise PermissionDeniedError("Tool is restricted to the private operator context.")
         if spec.permission_level > ctx.max_permission_level:
             if not (
                 spec.permission_level == PermissionLevel.APPROVAL_REQUIRED
                 and spec.name in ctx.approved_tools
             ):
+                logger.warning(
+                    "Tool denied (level %d > %d) | tool=%s | chat=%s",
+                    int(spec.permission_level),
+                    int(ctx.max_permission_level),
+                    spec.name,
+                    ctx.chat_id,
+                )
                 raise PermissionDeniedError(
                     f"Tool {spec.name!r} (Level {int(spec.permission_level)}) is not permitted in this context."
                 )
 
         validated = _validate_arguments(spec.input_schema, arguments)
+        t0 = time.perf_counter()
+        logger.debug(
+            "Tool executing | tool=%s | chat=%s | private=%s | args_keys=%s",
+            spec.name,
+            ctx.chat_id,
+            ctx.is_private_owner,
+            sorted(validated.keys()),
+        )
         try:
             raw_output = await asyncio.wait_for(
                 spec.handler(validated, ctx),
                 timeout=spec.timeout_seconds,
             )
         except asyncio.TimeoutError as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.warning(
+                "Tool timed out | tool=%s | chat=%s | timeout=%.1fs | elapsed=%.0fms",
+                spec.name,
+                ctx.chat_id,
+                spec.timeout_seconds,
+                elapsed_ms,
+            )
             raise ToolExecutionError(
                 f"Tool {spec.name!r} timed out after {spec.timeout_seconds:g}s."
             ) from exc
+        except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            logger.warning(
+                "Tool error | tool=%s | chat=%s | elapsed=%.0fms | err=%s",
+                spec.name,
+                ctx.chat_id,
+                elapsed_ms,
+                exc,
+            )
+            raise
 
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
         text = str(raw_output)
-        if len(text) > spec.max_output_chars:
+        truncated = len(text) > spec.max_output_chars
+        logger.info(
+            "Tool ok | tool=%s | chat=%s | private=%s | out_chars=%d | truncated=%s | elapsed=%.0fms",
+            spec.name,
+            ctx.chat_id,
+            ctx.is_private_owner,
+            len(text),
+            truncated,
+            elapsed_ms,
+        )
+        if truncated:
             return text[: spec.max_output_chars] + "\n...[truncated]"
         return text
 

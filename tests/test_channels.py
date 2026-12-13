@@ -21,15 +21,17 @@ from telebot.storage import Storage
 class FakeChannelMsg:
     id: int
     chat_id: int
-    sender_id: int
+    sender_id: int | None
     raw_text: str = ""
     out: bool = False
     is_private: bool = False
     is_group: bool = False
+    is_channel: bool = False
     sender: object | None = None
     chat: object | None = None
     edited: list[str] = field(default_factory=list)
     replied: list[str] = field(default_factory=list)
+    responded: list[str] = field(default_factory=list)
 
     async def get_sender(self):
         return self.sender
@@ -42,6 +44,9 @@ class FakeChannelMsg:
 
     async def reply(self, text: str, parse_mode=None) -> None:
         self.replied.append(text)
+
+    async def respond(self, text: str, parse_mode=None) -> None:
+        self.responded.append(text)
 
 
 class FakeTelegram:
@@ -77,7 +82,7 @@ def _setup_ctx(tmp_path: Path):
     now = datetime.now(timezone.utc)
     me = User(id=100, first_name="Owner", username="owner", bot=False)
     alice = User(id=200, first_name="Alice", username="alice", bot=False)
-    log_chan = Channel(id=9001, title="NØX Logs", photo=ChatPhotoEmpty(), date=now, username="noxlogs")
+    log_chan = Channel(id=9001, title="NØX Logs", photo=ChatPhotoEmpty(), date=now, username="noxlogs", creator=True)
     readonly_chan = Channel(id=9002, title="ReadOnly", photo=ChatPhotoEmpty(), date=now, username="readonly")
     dev_group = Chat(id=777, title="Dev Group", photo=None, date=now, participants_count=4, version=1)
 
@@ -173,11 +178,11 @@ async def test_gactive_enable_participants_off_clear_and_list(tmp_path: Path) ->
         await client.emit(bad_id)
         assert "not a group/supergroup" in bad_id.edited[-1]
 
-        # Enable group by ID without participant IDs -> warns about authorized participants
+        # Enable group by ID without participant IDs -> unrestricted participants
         no_users = FakeChannelMsg(id=2, chat_id=100, sender_id=100, raw_text=".gactive -777", out=True, is_private=True, chat=me)
         await client.emit(no_users)
         assert "Active group enabled" in no_users.edited[-1]
-        assert "Action needed" in no_users.edited[-1]
+        assert "unrestricted" in no_users.edited[-1]
         assert ctx.agent.controller.get_group(-777).enabled is True
 
         # Enable group with participant user IDs -> persists AUTO_AI_AUTHORIZED_PARTICIPANTS
@@ -206,6 +211,116 @@ async def test_gactive_enable_participants_off_clear_and_list(tmp_path: Path) ->
         await client.emit(clear_ev)
         assert "cleared `2` authorized participant(s)" in clear_ev.edited[-1]
         assert ctx.settings.auto_ai_authorized_participants == frozenset()
+    finally:
+        await ctx.agent.shutdown()
+        await ctx.ai.close()
+        ctx.storage.close()
+
+
+async def test_commands_work_directly_inside_owned_log_channel(tmp_path: Path) -> None:
+    ctx, client, me, _, log_chan, _, _ = _setup_ctx(tmp_path)
+    try:
+        # Typing `.logc here` inside an owned broadcast channel (even with out=False, sender_id=None) links it!
+        link_here = FakeChannelMsg(
+            id=10,
+            chat_id=-1000000009001,
+            sender_id=None,
+            raw_text=".logc here",
+            out=False,
+            is_channel=True,
+            is_group=False,
+            chat=log_chan,
+        )
+        await client.emit(link_here)
+        assert ctx.storage.get_log_chat() == (-1000000009001, "NØX Logs")
+        assert "Log channel set to" in link_here.replied[-1]
+
+        # Subsequent control commands (like /health static and /model) work inside that log channel too
+        health_ev = FakeChannelMsg(
+            id=11,
+            chat_id=-1000000009001,
+            sender_id=None,
+            raw_text="/health static",
+            out=False,
+            is_channel=True,
+            is_group=False,
+            chat=log_chan,
+        )
+        await client.emit(health_ev)
+        assert "NØX // VITAL SIGNS" in health_ev.replied[-1]
+
+        model_ev = FakeChannelMsg(
+            id=12,
+            chat_id=-1000000009001,
+            sender_id=None,
+            raw_text="/model",
+            out=True,
+            is_channel=True,
+            is_group=False,
+            chat=log_chan,
+        )
+        await client.emit(model_ev)
+        assert "AI Model Configuration" in model_ev.edited[-1]
+    finally:
+        await ctx.agent.shutdown()
+        await ctx.ai.close()
+        ctx.storage.close()
+
+
+async def test_anonymous_admin_supergroup_log_channel(tmp_path: Path) -> None:
+    ctx, client, me, _, _, _, _ = _setup_ctx(tmp_path)
+    anon_group = Channel(
+        id=2077003632,
+        title="KINETIC HERE",
+        photo=ChatPhotoEmpty(),
+        date=datetime.now(timezone.utc),
+        megagroup=True,
+        creator=True,
+    )
+    group_peer_id = -1002077003632
+    client.entities[group_peer_id] = anon_group
+    try:
+        # Anonymous admin runs `.logc here` inside supergroup (sender_id == group_peer_id, out=False)
+        ev = FakeChannelMsg(
+            id=20,
+            chat_id=group_peer_id,
+            sender_id=group_peer_id,
+            raw_text=".logc here",
+            out=False,
+            is_channel=True,
+            is_group=True,
+            chat=anon_group,
+        )
+        await client.emit(ev)
+        assert ctx.storage.get_log_chat() == (group_peer_id, "KINETIC HERE")
+        assert "Log channel set to" in ev.replied[-1]
+
+        # Subsequent `.ping` and `/health static` as anonymous admin work inside that log group
+        ping_ev = FakeChannelMsg(
+            id=21,
+            chat_id=group_peer_id,
+            sender_id=group_peer_id,
+            raw_text=".ping",
+            out=True,
+            is_channel=True,
+            is_group=True,
+            chat=anon_group,
+        )
+        await client.emit(ping_ev)
+        assert "Pong!" in ping_ev.edited[-1]
+
+        health_ev = FakeChannelMsg(
+            id=22,
+            chat_id=group_peer_id,
+            sender_id=group_peer_id,
+            raw_text="/health static",
+            out=False,
+            is_channel=True,
+            is_group=True,
+            chat=anon_group,
+        )
+        await client.emit(health_ev)
+        assert "NØX // VITAL SIGNS" in health_ev.replied[-1]
     finally:
         await ctx.agent.shutdown()
         await ctx.ai.close()

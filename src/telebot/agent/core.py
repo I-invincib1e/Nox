@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from collections import defaultdict, deque
@@ -21,6 +22,7 @@ from telebot.agent.decision_engine import DecisionEngine
 from telebot.agent.permissions import PermissionLevel, ToolRunContext
 from telebot.agent.tool_registry import ToolRegistry
 from telebot.config import Settings
+from telebot.logging_setup import sanitize_preview
 from telebot.memory.database import MemoryDatabase
 from telebot.memory.manager import MemoryManager
 from telebot.services.ai import AIError, AIService, MediaAttachment
@@ -126,7 +128,7 @@ class AgentCore:
         settings: Settings,
         ai: AIService,
         *,
-        log_callback: Callable[[str], Awaitable[bool]] | None = None,
+        log_callback: Callable[..., Awaitable[bool]] | None = None,
     ) -> None:
         self.client = client
         self.settings = settings
@@ -163,9 +165,6 @@ class AgentCore:
     async def boot(self, new_settings: Settings | None = None, *, check_ai: bool = True) -> BootSummary:
         """Initialize or hot-reload configuration, prompt, AI provider, controller, and memory."""
         if new_settings is not None:
-            if new_settings.auto_ai_authorized_participants != self.settings.auto_ai_authorized_participants:
-                self.stop_autonomous_immediately()
-                self._buffers.clear()
             self.update_settings(new_settings)
 
         errors: list[str] = []
@@ -206,7 +205,7 @@ class AgentCore:
             if self.settings.ai_system_prompt_file
             else "env AI_SYSTEM_PROMPT"
         )
-        return BootSummary(
+        summary = BootSummary(
             ai_ok=ai_ok,
             ai_detail=ai_detail,
             prompt_chars=len(self.settings.ai_system_prompt),
@@ -217,10 +216,25 @@ class AgentCore:
             tools_count=len(self.tools.list_tools()),
             errors=tuple(errors),
         )
+        logger.info(
+            "AgentCore boot complete | check_ai=%s | ai_ok=%s (%s) | prompt=%d chars (%s) | "
+            "autonomy=%s | monitored_groups=%d | tools=%d | errors=%d",
+            check_ai,
+            summary.ai_ok,
+            summary.ai_detail,
+            summary.prompt_chars,
+            summary.prompt_source,
+            "ON" if summary.autonomy_enabled else "OFF",
+            summary.monitored_groups,
+            summary.tools_count,
+            len(summary.errors),
+        )
+        return summary
 
     async def shutdown(self) -> None:
-        """Cancel queued group workers, close tool HTTP pool, and close memory DB."""
-        self.controller.stop_immediately()
+        """Cancel queued group workers, close tool HTTP pool, and close memory DB (preserving DB autonomy state)."""
+        logger.debug("AgentCore shutting down (%d active worker(s)).", len(self._group_workers))
+        self.controller.cancel_pending_tasks()
         for task in list(self._group_workers.values()):
             if not task.done():
                 task.cancel()
@@ -235,13 +249,21 @@ class AgentCore:
         """Immediately halt autonomous replies, cancel pending tasks, and drain queues."""
         self._held_turns.clear()
         cancelled = self.controller.stop_immediately()
+        drained = 0
         for q in self._group_queues.values():
             while not q.empty():
                 try:
                     q.get_nowait()
                     q.task_done()
+                    drained += 1
                 except asyncio.QueueEmpty:
                     break
+        logger.info(
+            "Autonomy stopped immediately | epoch=%d | cancelled_tasks=%d | drained_events=%d",
+            self.controller.epoch,
+            cancelled,
+            drained,
+        )
         return cancelled
 
     async def run_owner_assistant(
@@ -255,6 +277,7 @@ class AgentCore:
         model: str | None = None,
     ) -> str:
         """Execute Private Mode assistant with personal+global memory, tools, and attachments."""
+        t0 = time.perf_counter()
         attachments = await extract_media_attachments(replied_message)
         if not attachments and current_message is not None:
             attachments = await extract_media_attachments(current_message)
@@ -283,23 +306,33 @@ class AgentCore:
             f"{self.settings.ai_system_prompt}\n\n"
             "[ACTIVE MODE: PRIVATE MODE — interacting directly with the owner.]"
         )
-        reply, _tools = await self.decision_engine.generate_with_tools(
+        reply, used_tools = await self.decision_engine.generate_with_tools(
             user_prompt=full_prompt,
             system_prompt=private_system,
             tool_ctx=tool_ctx,
             attachments=attachments,
             model=model,
         )
+        logger.info(
+            "Owner assistant complete | chat=%r (%s) | model=%s | memories=%d | attachments=%d | "
+            "tools=%s | reply_chars=%d | elapsed=%.0fms",
+            chat_title,
+            chat_id,
+            model or self.settings.ai_model,
+            len(memories),
+            len(attachments),
+            used_tools or ["none"],
+            len(reply),
+            (time.perf_counter() - t0) * 1000.0,
+        )
         return reply
 
     def _authorized_group_event(self, event: Any) -> bool:
-        """Check explicit per-chat participant allowlist before data ingestion."""
+        """Allow incoming non-forwarded group messages (group access is governed by AutonomyController)."""
         return (
             not getattr(event, "out", False)
-            and getattr(event, "is_group", False)
+            and bool(getattr(event, "is_group", False))
             and not getattr(getattr(event, "message", event), "fwd_from", None)
-            and (getattr(event, "chat_id", None), getattr(event, "sender_id", None))
-                in self.settings.auto_ai_authorized_participants
         )
 
     def enqueue_group_event(self, event: Any) -> None:
@@ -307,10 +340,27 @@ class AgentCore:
         if not self._authorized_group_event(event):
             return
         if getattr(event, "sender_id", None) == 777000:
+            logger.debug("Skipping Telegram service notification (777000) in chat=%s.", event.chat_id)
             return
 
         eligibility = self.controller.check_group_eligibility(event.chat_id)
         if not eligibility.allowed:
+            group = self.controller.get_group(event.chat_id)
+            if group is not None and group.enabled:
+                logger.info(
+                    "Group event skipped | chat=%r (%s) | sender=%s | reason=%s",
+                    group.title,
+                    event.chat_id,
+                    getattr(event, "sender_id", None),
+                    eligibility.reason,
+                )
+            else:
+                logger.debug(
+                    "Group event skipped | chat=%s | sender=%s | reason=%s",
+                    event.chat_id,
+                    getattr(event, "sender_id", None),
+                    eligibility.reason,
+                )
             return
 
         queue = self._group_queues.get(event.chat_id)
@@ -321,14 +371,22 @@ class AgentCore:
             try:
                 queue.get_nowait()
                 queue.task_done()
+                logger.warning("Group queue full for chat=%s; dropped oldest queued event.", event.chat_id)
             except asyncio.QueueEmpty:
                 pass
         queue.put_nowait(event)
+        logger.debug(
+            "Enqueued group event | chat=%s | sender=%s | qsize=%d",
+            event.chat_id,
+            getattr(event, "sender_id", None),
+            queue.qsize(),
+        )
 
         worker = self._group_workers.get(event.chat_id)
         if worker is None or worker.done():
             task = asyncio.create_task(self._group_worker_loop(event.chat_id))
             self._group_workers[event.chat_id] = task
+            logger.debug("Started group worker task for chat=%s.", event.chat_id)
 
     async def _group_worker_loop(self, chat_id: int) -> None:
         queue = self._group_queues[chat_id]
@@ -337,6 +395,7 @@ class AgentCore:
                 event = await asyncio.wait_for(queue.get(), timeout=60.0)
             except asyncio.TimeoutError:
                 if queue.empty():
+                    logger.debug("Group worker idle timeout; stopping worker for chat=%s.", chat_id)
                     return
                 continue
             try:
@@ -355,14 +414,21 @@ class AgentCore:
         """Execute full Section 12 pipeline for one group message; returns True if reply sent."""
         if not self._authorized_group_event(event):
             return False
+        t0 = time.perf_counter()
         epoch = self.controller.epoch
         chat_id = event.chat_id
         eligibility = self.controller.check_group_eligibility(chat_id, expected_epoch=epoch)
         if not eligibility.allowed:
+            logger.info(
+                "Group processing skipped | chat=%s | reason=%s",
+                chat_id,
+                eligibility.reason,
+            )
             return False
 
         sender = await event.get_sender()
         if getattr(sender, "bot", False):
+            logger.debug("Skipping bot message in chat=%s (sender=%s).", chat_id, getattr(event, "sender_id", None))
             return False
 
         chat = await event.get_chat()
@@ -371,6 +437,7 @@ class AgentCore:
         text = (getattr(event, "raw_text", None) or "").strip()
         attachments = await extract_media_attachments(getattr(event, "message", event))
         if not text and not attachments:
+            logger.debug("Skipping empty/unsupported message in %r (%s).", chat_title, chat_id)
             return False
 
         display_text = text or f"[Sent attachment: {', '.join(a.mime_type for a in attachments)}]"
@@ -399,6 +466,21 @@ class AgentCore:
             if replied is not None and getattr(replied, "sender_id", None) == getattr(me, "id", None):
                 is_reply_to_me = True
 
+        logger.debug(
+            "Evaluating group message | chat=%r (%s) | sender=%r (%s) | text_chars=%d | "
+            "attachments=%d | mentioned=%s | reply_to_me=%s | memories=%d | preview=%r",
+            chat_title,
+            chat_id,
+            sender_name,
+            getattr(event, "sender_id", None),
+            len(text),
+            len(attachments),
+            is_mentioned,
+            is_reply_to_me,
+            len(memories),
+            sanitize_preview(display_text, 80),
+        )
+
         held_epoch, expires = self._held_turns.pop(chat_id, (-1, 0.0))
         eval_result, trace = await self.decision_engine.evaluate_group_message(
             chat_id=chat_id,
@@ -411,19 +493,45 @@ class AgentCore:
             memories=memories,
             has_attachments=bool(attachments),
             reconsidering=held_epoch == epoch and time.monotonic() < expires,
+            reactions_enabled=self.settings.auto_reactions_enabled,
         )
         self.controller.record_decision(trace)
         if eval_result.action is Action.HOLD:
             if self.controller.check_group_eligibility(chat_id, expected_epoch=epoch).allowed:
                 self._held_turns[chat_id] = (epoch, time.monotonic() + 60)
+            await self._emit_log(
+                f"NØX // Group HOLD in **{chat_title}** (`{chat_id}`) | score=`{trace.relevance_score:.2f}` | {sanitize_preview(trace.reason, 100)}",
+                verbose_only=True,
+            )
             return False
         if eval_result.action is Action.REACT:
-            return await self._react_to_event(event, eval_result.reaction, epoch)
+            return await self._react_to_event(
+                event,
+                eval_result.reaction,
+                epoch,
+                chat_title=chat_title,
+                score=trace.relevance_score,
+            )
         if not eval_result.should_respond:
+            await self._emit_log(
+                f"NØX // Group IGNORE in **{chat_title}** (`{chat_id}`) | score=`{trace.relevance_score:.2f}` | {sanitize_preview(trace.reason, 100)}",
+                verbose_only=True,
+            )
             return False
 
         # Re-check autonomy state after evaluation
-        if not self.controller.check_group_eligibility(chat_id, expected_epoch=epoch).allowed:
+        post_eval = self.controller.check_group_eligibility(chat_id, expected_epoch=epoch)
+        if not post_eval.allowed:
+            logger.info(
+                "Blocked autonomous send post-eval in %r (%s): %s",
+                chat_title,
+                chat_id,
+                post_eval.reason,
+            )
+            await self._emit_log(
+                f"NØX // Group REPLY blocked in **{chat_title}** (`{chat_id}`): {post_eval.reason}",
+                verbose_only=True,
+            )
             return False
 
         mem_lines = "\n".join(
@@ -458,7 +566,10 @@ class AgentCore:
                 initial_tool_call=eval_result.need_tool,
             )
         except AIError as exc:
-            logger.warning("Autonomous AI generation failed in %s: %s", chat_id, exc)
+            logger.warning("Autonomous AI generation failed in %r (%s): %s", chat_title, chat_id, exc)
+            await self._emit_log(
+                f"NØX // Group AI error in **{chat_title}** (`{chat_id}`): `{exc}`"
+            )
             return False
 
         self.controller.record_decision(
@@ -478,27 +589,55 @@ class AgentCore:
 
         reply = split_message(reply.strip())[0]
         if not reply:
+            logger.info("Skipped empty autonomous reply in %r (%s).", chat_title, chat_id)
             return False
         if self.controller.is_duplicate_reply(chat_id, reply):
-            logger.info("Skipped duplicate autonomous reply in %s.", chat_id)
+            logger.info("Skipped duplicate autonomous reply in %r (%s).", chat_title, chat_id)
+            await self._emit_log(
+                f"NØX // Skipped duplicate reply in **{chat_title}** (`{chat_id}`)",
+                verbose_only=True,
+            )
             return False
 
         # CRITICAL: Re-check autonomy state immediately before sending!
-        if not self.controller.check_group_eligibility(chat_id, expected_epoch=epoch).allowed:
-            logger.info("Blocked autonomous send in %s because autonomy was stopped.", chat_id)
+        pre_send = self.controller.check_group_eligibility(chat_id, expected_epoch=epoch)
+        if not pre_send.allowed:
+            logger.info(
+                "Blocked autonomous send in %r (%s): %s",
+                chat_title,
+                chat_id,
+                pre_send.reason,
+            )
+            await self._emit_log(
+                f"NØX // Blocked autonomous send in **{chat_title}** (`{chat_id}`): {pre_send.reason}",
+                verbose_only=True,
+            )
             return False
 
         async with self._action_lock:
             if not self._can_send(event, epoch):
+                logger.info("Blocked autonomous send in %r (%s) by _can_send guard.", chat_title, chat_id)
                 return False
             # A single bounded group reply avoids multipart spam.
             try:
                 await event.reply(reply, parse_mode=None)
             except FloodWaitError as exc:
                 self._flood_until = time.monotonic() + max(1, int(exc.seconds))
+                logger.warning(
+                    "Autonomous reply hit FloodWait (%ss) in %r (%s).",
+                    exc.seconds,
+                    chat_title,
+                    chat_id,
+                )
+                await self._emit_log(
+                    f"NØX // FloodWait `{exc.seconds}s` on reply in **{chat_title}** (`{chat_id}`)"
+                )
                 return False
-            except RPCError:
-                logger.warning("Autonomous reply rejected by Telegram.")
+            except RPCError as exc:
+                logger.warning("Autonomous reply rejected by Telegram in %r (%s): %s", chat_title, chat_id, exc)
+                await self._emit_log(
+                    f"NØX // Telegram rejected reply in **{chat_title}** (`{chat_id}`): `{exc}`"
+                )
                 return False
             self.controller.record_sent_reply(chat_id, reply)
         self._buffers[chat_id].append(f"Me (AI): {reply}")
@@ -510,13 +649,39 @@ class AgentCore:
             is_private=False,
             outgoing=True,
         )
-        await self._emit_log(f"NØX // Group REPLY in **{chat_title}** (`{chat_id}`)")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        tools_str = ", ".join(used_tools) if used_tools else "none"
+        preview = sanitize_preview(reply, 120)
+        logger.info(
+            "Group REPLY sent | chat=%r (%s) | target=%r | style=%s | score=%.2f | "
+            "chars=%d | tools=%s | elapsed=%.0fms | preview=%r",
+            chat_title,
+            chat_id,
+            sender_name,
+            eval_result.style,
+            trace.relevance_score,
+            len(reply),
+            tools_str,
+            elapsed_ms,
+            preview,
+        )
+        await self._emit_log(
+            f"NØX // Group REPLY in **{chat_title}** (`{chat_id}`) | "
+            f"score=`{trace.relevance_score:.2f}` | style=`{eval_result.style}` | "
+            f"tools=`{tools_str}` | `{elapsed_ms:.0f}ms`\n> {preview}"
+        )
         return True
 
-    async def _emit_log(self, text: str) -> None:
+    async def _emit_log(self, text: str, *, verbose_only: bool = False) -> None:
         if self._log_callback is not None:
             try:
-                await self._log_callback(text)
+                sig = inspect.signature(self._log_callback)
+                if "verbose_only" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                ):
+                    await self._log_callback(text, verbose_only=verbose_only)
+                elif not verbose_only:
+                    await self._log_callback(text)
             except Exception:
                 logger.debug("Ignoring AgentCore log_callback error.", exc_info=True)
 
@@ -527,11 +692,39 @@ class AgentCore:
             and self.controller.check_group_eligibility(event.chat_id, expected_epoch=epoch).allowed
         )
 
-    async def _react_to_event(self, event: Any, emoji: str | None, epoch: int) -> bool:
-        if not self.settings.auto_reactions_enabled or emoji not in ALLOWED_REACTIONS:
+    async def _react_to_event(
+        self,
+        event: Any,
+        emoji: str | None,
+        epoch: int,
+        *,
+        chat_title: str | None = None,
+        score: float | None = None,
+    ) -> bool:
+        label = chat_title or str(event.chat_id)
+        if not self.settings.auto_reactions_enabled:
+            logger.info(
+                "Group REACT suppressed (AUTO_REACTIONS_ENABLED=false) | chat=%r (%s) | emoji=%r",
+                label,
+                event.chat_id,
+                emoji,
+            )
+            await self._emit_log(
+                f"NØX // Group REACT `{emoji}` suppressed in **{label}** (`{event.chat_id}`): reactions disabled",
+                verbose_only=True,
+            )
+            return False
+        if emoji not in ALLOWED_REACTIONS:
+            logger.info(
+                "Group REACT suppressed (disallowed emoji %r) | chat=%r (%s)",
+                emoji,
+                label,
+                event.chat_id,
+            )
             return False
         async with self._action_lock:
             if not self._can_send(event, epoch) or event.id in self._reacted_messages[event.chat_id]:
+                logger.debug("Group REACT blocked by guard/duplicate | chat=%r (%s)", label, event.chat_id)
                 return False
             try:
                 peer = await event.get_input_chat()
@@ -542,11 +735,23 @@ class AgentCore:
                 ), flood_sleep_threshold=0)
             except FloodWaitError as exc:
                 self._flood_until = time.monotonic() + max(1, int(exc.seconds))
+                logger.warning("Group REACT FloodWait (%ss) in %r (%s).", exc.seconds, label, event.chat_id)
+                await self._emit_log(
+                    f"NØX // FloodWait `{exc.seconds}s` on reaction in **{label}** (`{event.chat_id}`)"
+                )
                 return False
-            except RPCError:
-                logger.info("Reaction unavailable or rejected by Telegram; no retry.")
+            except RPCError as exc:
+                logger.info("Reaction unavailable or rejected by Telegram in %r (%s): %s", label, event.chat_id, exc)
                 return False
             self._reacted_messages[event.chat_id].append(event.id)
             self.controller.record_sent_reaction(event.chat_id)
-            await self._emit_log(f"NØX // Group REACT `{emoji}` in `{event.chat_id}`")
+            score_part = f" | score=`{score:.2f}`" if score is not None else ""
+            logger.info(
+                "Group REACT sent | chat=%r (%s) | emoji=%s | msg_id=%s",
+                label,
+                event.chat_id,
+                emoji,
+                event.id,
+            )
+            await self._emit_log(f"NØX // Group REACT `{emoji}` in **{label}** (`{event.chat_id}`){score_part}")
             return True

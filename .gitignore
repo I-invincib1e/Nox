@@ -13,6 +13,8 @@ venv/
 .env.*
 !.env.example
 data/
+logs/
+*.log
 *.session
 *.session-journal
 *.db

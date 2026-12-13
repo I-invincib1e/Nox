@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 
 from telethon import TelegramClient, utils
 from telethon.errors import FloodWaitError, MessageNotModifiedError
+from telethon.tl.types import PeerChannel
 
 MAX_MESSAGE_LENGTH = 4000
+_TME_PRIVATE_LINK_RE = re.compile(r"^(?:https?://)?t\.me/c/(\d+)(?:/\d+)?/?$", re.IGNORECASE)
+_TME_PUBLIC_LINK_RE = re.compile(r"^(?:https?://)?t\.me/([A-Za-z0-9_]{3,})(?:/\d+)?/?$", re.IGNORECASE)
 
 
 def split_command_args(raw: str) -> list[str]:
@@ -60,7 +64,12 @@ async def edit_or_reply(
     is_outgoing = bool(getattr(event, "out", False))
 
     if is_outgoing and not force_reply:
-        await _safe_send(event.edit, chunks[0], parse_mode=parse_mode)  # type: ignore[attr-defined]
+        try:
+            await _safe_send(event.edit, chunks[0], parse_mode=parse_mode)  # type: ignore[attr-defined]
+        except FloodWaitError:
+            raise
+        except Exception:
+            await _safe_send(event.reply, chunks[0], parse_mode=parse_mode)  # type: ignore[attr-defined]
     else:
         await _safe_send(event.reply, chunks[0], parse_mode=parse_mode)  # type: ignore[attr-defined]
 
@@ -117,7 +126,7 @@ def media_label(message: object) -> str:
 
 
 async def resolve_chat(client: TelegramClient, raw: str) -> tuple[int, str]:
-    """Resolve 'me', numeric chat ID, or @username into (marked_peer_id, title)."""
+    """Resolve 'me', numeric chat ID, t.me link, or @username into (marked_peer_id, title)."""
     target = raw.strip()
     if not target:
         raise ValueError("Chat target cannot be empty.")
@@ -126,13 +135,32 @@ async def resolve_chat(client: TelegramClient, raw: str) -> tuple[int, str]:
         me = await client.get_me()
         return utils.get_peer_id(me), "Saved Messages"
 
-    lookup: int | str
-    try:
-        lookup = int(target)
-    except ValueError:
-        lookup = target
+    if match := _TME_PRIVATE_LINK_RE.match(target):
+        lookup = utils.get_peer_id(PeerChannel(int(match.group(1))))
+    elif match := _TME_PUBLIC_LINK_RE.match(target):
+        lookup = f"@{match.group(1)}"
+    else:
+        try:
+            lookup = int(target)
+        except ValueError:
+            lookup = target
 
-    entity = await client.get_entity(lookup)
+    entity = await _get_entity_with_refresh(client, lookup)
     peer_id = utils.get_peer_id(entity)
     title = format_display_name(entity, fallback=str(peer_id))
     return peer_id, title
+
+
+async def _get_entity_with_refresh(client: TelegramClient, lookup: int | str):
+    try:
+        return await client.get_entity(lookup)
+    except Exception:
+        if hasattr(client, "get_dialogs"):
+            try:
+                await client.get_dialogs(limit=100)
+                return await client.get_entity(lookup)
+            except Exception:
+                pass
+        if isinstance(lookup, int) and lookup > 0:
+            return await client.get_entity(utils.get_peer_id(PeerChannel(lookup)))
+        raise

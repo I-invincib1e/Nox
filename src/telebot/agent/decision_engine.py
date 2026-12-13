@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Sequence
@@ -12,6 +13,7 @@ from telebot.agent.actions import Action, ActionProposal, parse_action
 from telebot.agent.controller import DecisionTrace
 from telebot.agent.permissions import PermissionLevel, ToolRunContext
 from telebot.agent.tool_registry import ToolRegistry
+from telebot.logging_setup import sanitize_preview
 from telebot.memory.retrieval import ScoredMemory
 from telebot.services.ai import AIError, AIService, ChatMessage, MediaAttachment
 
@@ -87,6 +89,7 @@ class DecisionEngine:
         memories: Sequence[ScoredMemory],
         has_attachments: bool,
         reconsidering: bool = False,
+        reactions_enabled: bool = True,
     ) -> tuple[GroupEvaluation, DecisionTrace]:
         """Determine whether the agent should participate in a group discussion."""
         mem_text = "\n".join(
@@ -95,18 +98,21 @@ class DecisionEngine:
         ) or "None"
         context_block = "\n".join(recent_messages[-12:]) or f"{latest_sender}: {latest_text}"
         tools_desc = self._tools.describe_for_prompt(max_level=PermissionLevel.AUTOMATIC)
+        react_note = "" if reactions_enabled else "Reactions are disabled in this runtime; do not select REACT (choose REPLY, HOLD, or IGNORE).\n"
 
         prompt = (
             f"Group: {chat_title}\n"
             f"Reconsidering a held turn: {reconsidering}\n"
             f"Mentioned directly: {is_mentioned} | Reply to my message: {is_reply_to_me} | "
-            f"Has media attachment: {has_attachments}\n\n"
+            f"Has media attachment: {has_attachments}\n"
+            f"{react_note}\n"
             f"Relevant shared/group memories:\n{mem_text}\n\n"
             f"Recent messages:\n{context_block}\n\n"
             f"Latest message from {latest_sender}: {latest_text}\n\n"
             f"Available Level-1 tools:\n{tools_desc}"
         )
 
+        t0 = time.perf_counter()
         try:
             data = await self._ai.complete_json(prompt, system_prompt=_GROUP_EVAL_PROMPT)
             if not isinstance(data, dict):
@@ -122,7 +128,13 @@ class DecisionEngine:
                 style = "casual"
             need_tool = data.get("need_tool") if should_respond and isinstance(data.get("need_tool"), dict) else None
         except (AIError, ValueError, TypeError) as exc:
-            logger.warning("Decision engine fallback for chat %s: %s", chat_id, exc)
+            logger.warning(
+                "Decision engine fallback | chat=%r (%s) | sender=%r | err=%s",
+                chat_title,
+                chat_id,
+                latest_sender,
+                exc,
+            )
             should_respond = is_mentioned or is_reply_to_me
             proposal = ActionProposal(Action.REPLY if should_respond else Action.IGNORE)
             score = 0.85 if should_respond else 0.1
@@ -134,13 +146,32 @@ class DecisionEngine:
             style = "casual"
             need_tool = None
 
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        clamped_score = max(0.0, min(1.0, score))
+        logger.info(
+            "Group decision | chat=%r (%s) | sender=%r | action=%s%s | score=%.2f | "
+            "style=%s | recon=%s | memories=%d | tool=%s | elapsed=%.0fms | reason=%r",
+            chat_title,
+            chat_id,
+            latest_sender,
+            proposal.action.value,
+            f"({proposal.reaction})" if proposal.reaction else "",
+            clamped_score,
+            style,
+            reconsidering,
+            len(memories),
+            need_tool.get("name") if isinstance(need_tool, dict) else "none",
+            elapsed_ms,
+            sanitize_preview(reason, max_len=120),
+        )
+
         trace = DecisionTrace(
             chat_id=chat_id,
             chat_title=chat_title,
             should_respond=should_respond,
             reason=reason,
             style=style,
-            relevance_score=max(0.0, min(1.0, score)),
+            relevance_score=clamped_score,
             memories_used=len(memories),
             tools_used=(),
             timestamp=datetime.now(timezone.utc).isoformat(),
@@ -170,6 +201,11 @@ class DecisionEngine:
 
         current_prompt = user_prompt
         if initial_tool_call and isinstance(initial_tool_call.get("name"), str):
+            logger.debug(
+                "Running initial planned tool | tool=%s | chat=%s",
+                initial_tool_call["name"],
+                tool_ctx.chat_id,
+            )
             obs = await self._run_tool_safely(
                 initial_tool_call["name"],
                 initial_tool_call.get("arguments") or {},
@@ -191,9 +227,21 @@ class DecisionEngine:
             )
             parsed_tool = _extract_tool_call(reply)
             if parsed_tool is None:
+                logger.debug(
+                    "Tool generation complete | chat=%s | steps=%d | tools=%s",
+                    tool_ctx.chat_id,
+                    _step,
+                    used_tools or ["none"],
+                )
                 return reply, used_tools
 
             tool_name, tool_args = parsed_tool
+            logger.debug(
+                "Model requested tool | step=%d | tool=%s | chat=%s",
+                _step + 1,
+                tool_name,
+                tool_ctx.chat_id,
+            )
             obs = await self._run_tool_safely(tool_name, tool_args, tool_ctx, used_tools)
             working_history.append(ChatMessage(role="user", content=current_prompt))
             working_history.append(ChatMessage(role="assistant", content=reply))
@@ -203,6 +251,12 @@ class DecisionEngine:
             )
 
         # Final answer without further tool calls
+        logger.debug(
+            "Reached max_tool_steps=%d; requesting final reply | chat=%s | tools=%s",
+            max_tool_steps,
+            tool_ctx.chat_id,
+            used_tools or ["none"],
+        )
         final_reply = await self._ai.complete(
             current_prompt,
             system_prompt=system_prompt,

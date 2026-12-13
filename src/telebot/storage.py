@@ -515,3 +515,27 @@ class Storage:
             )
         return cur.rowcount > 0
 
+    def get_log_verbose(self, default: bool = False) -> bool:
+        """Return whether verbose operational telemetry is mirrored to the log channel."""
+        row = self._conn.execute(
+            "SELECT value FROM bot_settings WHERE key = 'log_channel_verbose'"
+        ).fetchone()
+        if row is None:
+            return default
+        return str(row["value"]).strip().lower() in {"1", "true", "yes", "on"}
+
+    def set_log_verbose(self, enabled: bool) -> None:
+        """Persist verbose log-channel mirroring setting."""
+        now = _utc_now_iso()
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO bot_settings (key, value, updated_at)
+                VALUES ('log_channel_verbose', ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value,
+                    updated_at = excluded.updated_at
+                """,
+                ("1" if enabled else "0", now),
+            )
+

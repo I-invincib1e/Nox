@@ -121,3 +121,63 @@ def test_private_control_boundary() -> None:
     assert not check(SimpleNamespace(out=True, sender_id=100, chat_id=-42, is_group=True), (999,), 100)
     assert not check(SimpleNamespace(out=False, sender_id=200, chat_id=200, is_private=True), (999,), 100)
     assert not CommandRegistry.is_authorized(SimpleNamespace(out=True, sender_id=100), (), authenticated_owner_id=None)
+
+    # Broadcast channel posts owned by the user (sender_id None or channel_id) work when out=True or inside log_chat_id
+    assert CommandRegistry.is_authorized(
+        SimpleNamespace(out=True, sender_id=None, chat_id=-100999, is_channel=True, is_group=False),
+        (),
+        authenticated_owner_id=100,
+    )
+    assert check(
+        SimpleNamespace(
+            out=False,
+            sender_id=None,
+            chat_id=-100999,
+            is_channel=True,
+            is_group=False,
+            chat=SimpleNamespace(creator=True),
+        ),
+        (),
+        100,
+        log_chat_id=-100999,
+    )
+    # Non-creator broadcast channel with out=False is rejected
+    assert not CommandRegistry.is_authorized(
+        SimpleNamespace(
+            out=False,
+            sender_id=None,
+            chat_id=-100999,
+            is_channel=True,
+            is_group=False,
+            chat=SimpleNamespace(creator=False),
+        ),
+        (),
+        authenticated_owner_id=100,
+        log_chat_id=-100999,
+    )
+
+    # Anonymous admin in a supergroup (sender_id == chat_id or None, is_group=True)
+    assert CommandRegistry.is_authorized(
+        SimpleNamespace(
+            out=True,
+            sender_id=-1002077003632,
+            chat_id=-1002077003632,
+            is_channel=True,
+            is_group=True,
+        ),
+        (),
+        authenticated_owner_id=100,
+    )
+    assert check(
+        SimpleNamespace(
+            out=False,
+            sender_id=-1002077003632,
+            chat_id=-1002077003632,
+            is_channel=True,
+            is_group=True,
+            chat=SimpleNamespace(creator=True),
+        ),
+        (),
+        100,
+        log_chat_id=-1002077003632,
+    )

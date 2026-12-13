@@ -98,14 +98,14 @@ class MemoryDatabase:
                     paused_until TEXT NOT NULL DEFAULT '',
                     quiet_start TEXT NOT NULL DEFAULT '',
                     quiet_end TEXT NOT NULL DEFAULT '',
-                    default_hourly_limit INTEGER NOT NULL DEFAULT 5,
-                    global_hourly_limit INTEGER NOT NULL DEFAULT 20,
+                    default_hourly_limit INTEGER NOT NULL DEFAULT 0,
+                    global_hourly_limit INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
                 INSERT OR IGNORE INTO autonomy_global
                     (id, enabled, mode, paused_until, quiet_start, quiet_end,
                      default_hourly_limit, global_hourly_limit, updated_at)
-                VALUES (1, 1, 'active_participant', '', '', '', 5, 20, '{now}');
+                VALUES (1, 1, 'active_participant', '', '', '', 0, 0, '{now}');
 
                 CREATE TABLE IF NOT EXISTS group_settings (
                     chat_id INTEGER PRIMARY KEY,

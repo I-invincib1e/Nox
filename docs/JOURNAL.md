@@ -1,0 +1,69 @@
+# NØX // Engineering & Evolution Journal
+
+A chronological record of how **NØX** (`Telebot`) was built, the architectural turns taken along the way, live operational lessons, and the constraints or unbuilt goals we hit and could not yet achieve.
+
+---
+
+## Timeline of What We Built & Turns We Took
+
+### Phase 1 — Modular Telethon Foundation (`2026-12-09 01:30 +05:30` · `2f549d8`)
+- **What we built:** Initialized the core Python (`>=3.11`, verified on `3.14.0`) + Telethon userbot architecture across 44 files (`7,220` insertions):
+  - Dynamic plugin discovery (`src/telebot/plugins_loader.py`) with isolated `setup(ctx)` hooks.
+  - Dual-prefix command dispatcher (`.` and `/`) with `owner_only` boundaries (`src/telebot/commands.py`).
+  - Core userbot utilities (`.ping`, `.alive`, `.help`, `.id`), AFK responder, auto-forwarding, local/remote archiving, keyword/regex `.watch` monitoring, and `.sum` / `.draft` / `.autoreply`.
+  - Layered SQLite persistence (`data/userbot.db` for rules and `data/memory.db` for `personal`, `group`, and `global` memory) plus Level 1–3 permissioned tools (`ToolRegistry`) and per-group async `AgentCore` queues.
+- **Why:** Keep all operational rules and privacy scopes enforced in Python outside the AI model rather than trusting prompt wording alone.
+
+### Phase 2 — NØX Awakening & Trusted Control Boundary (`2026-12-09 01:39 +05:30` · `340785e`)
+- **Turn taken:** Shifted the project from a generic userbot assistant into **NØX** — introducing `prompts/system_prompt.md`, `docs/AWAKENING.md`, `OWNER_IDS` direct-DM operator authority, and `/health` (`/nox`) live telemetry (`NØX // VITAL SIGNS`).
+- **Privacy boundary:** Locked private AI assistant queries and system diagnostics to Saved Messages and verified operator DMs so personal context could never leak into public groups.
+
+### Phase 3 — Guarded INSTINCT, Reactions & Paced Terminal Effects (`2026-12-09 01:47–09:11 +05:30` · `d42d2bf`, `ca71005`, `3e736fa`, `2aa2c79`)
+- **What we built:**
+  - Added `DecisionEngine` action selection (`IGNORE`, `HOLD`, `REPLY`, `REACT`) backed by strict Python validation (`src/telebot/agent/actions.py`) and an explicit reaction emoji allowlist.
+  - Added a strict `AUTO_AI_AUTHORIZED_PARTICIPANTS` (`chat_id:user_id`) opt-in gate in `AgentCore` as an initial privacy precaution.
+  - Built `AnimationPacer` (`src/telebot/utils/animation.py`, `telegram_animation.py`) enforcing a shared lock, `<= 5` frame cap, `>= 2s` edit intervals, and automatic `FloodWaitError` circuit breaking for `/boot`, `/health`, and visual demos (`/matrix`, `/glitch`, `/decrypt`).
+  - Unified `/boot` around real measured system checks (`AI health_check`, SQLite pings, prompt file check, plugin health) instead of synthetic progress numbers, and restricted autonomous group tools to Level-1 automatic scope.
+
+### Phase 4 — Social Voice, One-Turn Reconsideration & Multi-Model Gemini (`2026-12-10 14:01–16:27 +05:30` · `e7e5a7c`, `b968eec`, `4d60b72`, `ed2af59`)
+- **Turns taken:**
+  - **Voice & Pacing (`e7e5a7c`, PR `#1`):** Refined `prompts/system_prompt.md` and `DecisionEngine` to give NØX an understated outsider voice and added **one-turn `HOLD` reconsideration** (a 60-second window for the next eligible message in the room without spawning background timers).
+  - **Multi-Model Gemini & `/model` (`4d60b72`):** Added live model listing, `/model status|list|set|fallback` hot-switching persisted to `.env`, `.ai --model <alias>` overrides, and automatic fallback retries on `404`/`429`/`5xx`/timeouts.
+  - **Channel & Group Management (`ed2af59`):** Added `.logc` (operational log channel) and `.gactive` (group activation and participant management) backed by `bot_settings` in `data/userbot.db`.
+
+### Phase 5 — Operational Log-Channel Control, Enhanced Logging & Live Tuning (`2026-12-10` – `2026-12-14`)
+- **Log-Channel Control & Entity Resolution:**
+  - Updated `CommandRegistry.is_authorized` and `is_control_chat` so commands (including `.logc here`, `/boot`, `/health`, `/model`, `.logs`) work natively inside owned broadcast channels and anonymous-admin supergroups (`KINETIC HERE`), while preventing `emit_log` echo loops.
+  - Added `t.me/...` and `t.me/c/...` link parsing plus dialog-cache refresh in `resolve_chat` (`src/telebot/utils/telegram.py`) and edit-to-reply fallback when channel messages cannot be edited directly.
+- **Enhanced Logging System (`src/telebot/logging_setup.py`, `.logs`, `.logc verbose`):**
+  - Replaced bare `basicConfig` with UTF-8 console output + `RotatingFileHandler` (`data/logs/telebot.log`), automatic secret/API-key redaction, third-party transport noise filtering, and full pipeline telemetry across commands, AI calls, tools, decisions, and skips.
+  - Added `.logs` (tail, `errors`, `warn`, live `level` switching, `clear`) and `.logc verbose on|off` for mirroring granular decision traces to Telegram.
+- **Boot Art Polish:**
+  - Removed `NØX // ONLINE` text from healthy `/boot` completion and added `plain_final=True` to `play_terminal` (`entities=[]` on the final frame), stripping Telegram's `text` code-block header and copy button so only clean Braille art renders in the chat bubble.
+- **Turn — Removing Participant & Restart Restraints:**
+  - Live logs in `🧲 𝑨𝒏𝒊𝒎𝒆 𝑪𝒉𝒂𝒕 𝑲𝒊𝒏𝒈𝒅𝒐𝒎 ✨` (`-1003797995523`) revealed that every message from other members was silently dropped by `AUTO_AI_AUTHORIZED_PARTICIPANTS`, and `AgentCore.shutdown()` was calling `stop_immediately()`, resetting `autonomy_global.enabled = False` on every restart.
+  - Removed the per-participant allowlist gate from `_authorized_group_event` and `/auto group on`, added `AutonomyController.cancel_pending_tasks()` so restarts preserve `autonomy=ON`, and set default group cooldowns and hourly reply limits to `0` (unlimited unless configured).
+- **Turn — Live Gemini Model Reality Check:**
+  - Runtime logs caught `HTTP 404` deprecations on `gemini-2.5-flash` and `gemini-2.5-flash-lite` alongside 30s timeouts and `503` high-demand spikes on `gemini-3.8-flash` and `gemini-3.5-flash`.
+  - Probed live model endpoints and moved active/default fallback models to `gemini-3.5-flash-lite` (`~830ms` JSON evaluation latency), `gemini-3.1-flash-lite`, and `gemini-flash-lite-latest`, immediately unlocking responsive live group participation.
+- **Core Psychology & Philosophy v1.0 (`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`):**
+  - Authored NØX's model-independent philosophical and psychological specification (ontology, epistemology, compatibilist autonomy, Parfitian memory continuity, fixed vs. evolving beliefs, and sample dialogues) without rewriting runtime prompts prematurely.
+
+---
+
+## Things We Wanted, Hit Walls On, or Cannot Get (Yet)
+
+1. **Automated Memory & Rolling Summary Engine (Wanted, Not Built Yet):**
+   - `memory.db`, semantic embeddings (`gemini-embedding-001`), and `MemoryRetriever` exist, and `.sum` runs manually, but `memories` currently sits at `0` in production because `memory_save` is locked to private owner mode and no background extractor/summarizer exists yet.
+   - *Design decision:* We cannot safely fetch and mount context straight from the Telegram log channel on every incoming message (Telegram API latency + `FloodWaitError` risk). Instead, the planned engine will extract/summarize asynchronously into local `memory.db` (`~2–3s` in background with zero chat delay) and mirror to `KINETIC HERE` as an audit backup + manual `.mount` source.
+2. **Flagship / Heavy Gemini Models Under Free-Tier & Demand Limits:**
+   - We wanted to keep `gemini-3.8-flash` or Gemini 4 models (`gemini-4-hydrogen`, `gemini-4-carbon`, `gemini-4-neon`, `gemini-4-argon`) as primary responders, but live testing hit `429` quota limits (`gemini-4-carbon`, `gemini-4-neon`, `gemini-3.1-pro-preview`), `404` deprecation (`gemini-4-argon`, `gemini-2.5-flash`, `gemini-2.5-flash-lite`), empty thinking-budget outputs (`gemini-4-hydrogen`), and 30s timeouts/`503` spikes (`gemini-3.8-flash`). Fast lite models (`gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) are what work reliably right now.
+3. **Telegram UI Limitations on Code Blocks & Animations:**
+   - Telegram does not offer a flag inside `MessageEntityPre` to hide the top copy icon or language bar; stripping `MessageEntityPre` (`entities=[]`) on the final boot frame was the only way to render copy-free Braille art.
+   - Telegram's anti-spam and `FloodWait` limits cap terminal animations at 5 frames spaced `>= 2s` apart — smooth real-time terminal streaming is not feasible on user accounts.
+4. **Live Unsandboxed Network Requirement & Daemon Lifespan:**
+   - Standard sandboxed shells block MTProto socket connections (`WinError 5: Access is denied`), requiring unsandboxed execution for live Telegram sessions, and background session tasks can still be terminated when an external host session ends.
+5. **Unwired & Deferred Items:**
+   - Integrating `CORE_PSYCHOLOGY_AND_PHILOSOPHY.md` into runtime prompt adapters and a persisted evolving/abandoned belief ledger.
+   - Building the background Memory + Summary Engine, `.sum --save`, `.mount`, scheduler, persona modes, and BLACKBOX diagnostics.
+   - Automated integration tests still rely on mocked Telethon transports (`FakeTelegram`, `FakeBotClient`, `httpx.MockTransport`) rather than live Telegram reactions/edits.
