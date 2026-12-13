@@ -29,20 +29,44 @@ class ToolRunContext:
     max_permission_level: PermissionLevel
     workspace_root: Path
     approved_tools: frozenset[str] = field(default_factory=frozenset)
+    untrusted_sources: set[str] = field(default_factory=set)
+    write_counts: dict[str, int] = field(default_factory=dict)
 
 
 _BLOCKED_NAMES = frozenset({".env", ".git"})
-_BLOCKED_SUFFIXES = (".session", ".session-journal", ".db", ".sqlite", ".sqlite3")
+_BLOCKED_SUFFIXES = (
+    ".session",
+    ".session-journal",
+    ".db",
+    ".db-wal",
+    ".db-shm",
+    ".db-journal",
+    ".sqlite",
+    ".sqlite3",
+    ".sqlite-wal",
+    ".sqlite-shm",
+    ".jsonl",
+    ".log",
+    ".key",
+    ".pem",
+)
 
 
 def validate_workspace_path(raw_path: str, workspace_root: Path) -> Path:
-    """Resolve a user/model-supplied path strictly within workspace_root, blocking secrets."""
+    """Resolve a user/model-supplied path strictly within workspace_root, blocking secrets and chat logs."""
     root = workspace_root.resolve()
     candidate = (root / raw_path.strip()).resolve()
     if not candidate.is_relative_to(root):
         raise PermissionDeniedError("Access denied: path escapes permitted workspace.")
 
     rel_parts = candidate.relative_to(root).parts
+    if rel_parts and rel_parts[0].lower() == "data":
+        # Protect database files, logs, sessions, and data/conversations/*.jsonl while permitting data/notes/.
+        if len(rel_parts) < 2 or rel_parts[1].lower() != "notes":
+            raise PermissionDeniedError(
+                "Access denied to protected data/ directory (only data/notes/ is permitted)."
+            )
+
     for part in rel_parts:
         lower = part.lower()
         if lower in _BLOCKED_NAMES or (lower.startswith(".env.") and lower != ".env.example"):

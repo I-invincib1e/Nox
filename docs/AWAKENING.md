@@ -8,9 +8,12 @@ Run the secondary Telegram account as the existing Telethon session. Configure O
 
 Run `.health` or `.nox` in a control chat. AI configuration status is not a live connectivity check; use `/boot` for provider health.
 
+### Local Verification (Linux / macOS & Windows)
+
+- **Linux / macOS:** `python3 -m venv .venv && source .venv/bin/activate && pip install -e ".[dev]" && pytest -v`
+- **Windows (`PowerShell`):** `python -m venv .venv; .venv\Scripts\Activate.ps1; pip install -e ".[dev]"; pytest -v`
+
 ## Known pending work
 
-- Audit other private-memory and workspace access, group tool scopes, and error output.
-- Build the background Memory & Summary Engine (selective extraction, rolling summaries, log-channel mirror, `.sum --save`, `.mount`).
 - Integrate `docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md` into runtime prompt adapters and a persisted belief ledger, plus BLACKBOX reports, scheduler, and persona modes.
 - Keep mocked tests fast; expand live-verification checks where safe without committing sessions, credentials, or logs.

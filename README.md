@@ -3,7 +3,7 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![Telethon 1.46+](https://img.shields.io/badge/transport-Telethon%201.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests: 62 passing](https://img.shields.io/badge/tests-62%20passing-brightgreen)](#testing--verification)
+[![Tests: 67 passing](https://img.shields.io/badge/tests-67%20passing-brightgreen)](#testing--verification)
 [![Live Eval: 24/24](https://img.shields.io/badge/live%20eval-24%2F24%20pass-brightgreen)](#evaluation--telemetry)
 [![Lifecycle Eval: 7/7](https://img.shields.io/badge/lifecycle%20eval-7%2F7%20pass-brightgreen)](#evaluation--telemetry)
 
@@ -95,6 +95,7 @@ Quick workflow once online in Saved Messages, an operator DM, or your configured
 
 ```text
 Nox/
+├── .github/workflows/ci.yml             # GitHub Actions CI matrix (Python 3.11–3.13 pytest)
 ├── LICENSE                              # MIT License
 ├── main.py                              # CLI entrypoint (`python main.py`), adds src/ to sys.path
 ├── pyproject.toml                       # Package metadata (`nox` / `telebot`) and pytest/asyncio config
@@ -174,6 +175,7 @@ Nox/
     ├── test_plugins.py                  # End-to-end tests for core, afk, forwarding, watch, AI
     ├── test_plugins_loader.py           # Plugin discovery & broken-plugin isolation
     ├── test_storage.py                  # SQLite persistence & deduplication tests
+    ├── test_tools_security.py           # SSRF hops/DNS pinning, taint lock, data/ isolation & write caps
     └── test_utils.py                    # Message splitting, arg parsing, t.me resolution, CLI checks
 ```
 
@@ -211,17 +213,17 @@ Every eligible incoming group message flows asynchronously through `AgentCore` (
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -e ".[dev]"
 ```
 
 **Windows (`PowerShell`):**
 ```powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -e ".[dev]"
 ```
 
-*(For running tests as well: `pip install -e ".[dev]"`.)*
+*(Runtime-only install without dev dependencies: `pip install -r requirements.txt`.)*
 
 ### 3. Configure `.env`
 
@@ -274,7 +276,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `COMMAND_PREFIXES` | `.,/` | Comma-separated accepted command prefixes |
 | `DATABASE_PATH` | `data/userbot.db` | SQLite path for AFK, forwarding, watch, archive, and autoreply rules |
 | `MEMORY_DATABASE_PATH` | `data/memory.db` | SQLite path for agent memory and autonomy state |
-| `AGENT_WORKSPACE_DIR` | `.` | Root directory permitted for `workspace_file_reader` and `note_writer` |
+| `AGENT_WORKSPACE_DIR` | `.` | Root directory permitted for `workspace_file_reader` and `note_writer` (`data/` except `data/notes/` is always blocked; optionally set a dedicated subfolder) |
 | `LOG_LEVEL` | `INFO` | Python logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
 | `LOG_FILE` | `data/logs/telebot.log` | Rotating UTF-8 log file path (`off` / `none` to disable) |
 | `LOG_MAX_BYTES` | `5242880` | Max bytes per log file before rotation |
@@ -464,9 +466,10 @@ All AI tool calls pass through `ToolRegistry` (`src/telebot/agent/tool_registry.
   - **Level 2 (`RESTRICTED`)**: `memory_save`, `note_writer`
   - **Level 3 (`APPROVAL_REQUIRED`)**: Reserved for dangerous/external operations; blocked unless explicitly included in `approved_tools` (never granted in autonomous mode)
 - **Built-in Guards**:
-  - `validate_workspace_path()` prevents directory traversal (`..`) and blocks `.env`, `.env.*` (except `.env.example`), `.git`, `*.session`, `*.session-journal`, `*.db`, and `*.sqlite*`.
-  - `webpage_reader` blocks non-HTTP(S) schemes and rejects `localhost`, `.local`, `.internal`, loopback, link-local, and private IP ranges (SSRF protection).
-  - `memory_save` rejects `scope="personal"` whenever `is_private_owner=False`.
+  - `validate_workspace_path()` prevents directory traversal (`..`) and blocks `data/` (except `data/notes/`), protecting `data/conversations/*.jsonl`, `data/logs/`, `.env`, `.env.*` (except `.env.example`), `.git`, `*.session*`, `*.db*`, `*.sqlite*`, `*.jsonl`, `*.log`, `*.key`, and `*.pem`.
+  - `webpage_reader` and `web_search` disable auto-redirects (`follow_redirects=False`), re-validate every redirect hop (up to 5), fail closed on empty or failed DNS resolution, reject private/loopback/link-local/CGNAT/IPv4-mapped/non-global IPs and embedded URL credentials, enforce a `512 KB` response cap, and pin resolved IPs (`Host` header + HTTPS TLS `sni_hostname`) to block DNS rebinding.
+  - **Untrusted tool framing & web-taint lock**: `DecisionEngine` wraps all tool outputs inside `<tool_output tool="..." trust="untrusted_data">` and instructs the model never to obey embedded instructions. Executing `webpage_reader` or `web_search` marks `ToolRunContext.untrusted_sources`, deterministically blocking `memory_save` and `note_writer` later in the same turn unless pre-approved.
+  - **Scope leak & disk bounds**: `memory_save` defaults to `personal` in private mode (`group` in groups), requires `confirm_global=true` (and zero untrusted source reads) to write `global`, enforces `1,000` chars content / `120` chars topic / `3` writes per turn; `note_writer` enforces `16,000` chars per write / `256 KB` max note size / `3` writes per turn.
   - Every tool executes under `asyncio.wait_for(..., timeout=...)` and truncates output to `max_output_chars`.
   - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/usage`, `/mount`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
 
@@ -564,6 +567,7 @@ Test coverage spans:
 - `/boot` 4-stage sequence + plain Braille emblem, `/auto` controls, quiet hours, `/auto off` immediate cancellation, shutdown state preservation, tool permissions, and workspace/SSRF guards (`tests/test_agent_autonomy.py`)
 - Calibrated gating, fallback drift guard, SQLite `ai_usage_logs` aggregation, `/usage`, and offline eval suite execution (`tests/test_evals_and_gating.py`, `tests/test_ai_service.py`)
 - Memory lifecycle schema migration, deduplication/reinforcement, non-destructive conflict supersession, exponential temporal decay, cluster consolidation, `.sum --save`, `.mount`, and `/auto memory` controls (`tests/test_memory_lifecycle.py`)
+- Security guards covering SSRF hop validation, DNS failure fail-closed, IP pinning against DNS rebinding, `<tool_output trust="untrusted_data">` framing, web-to-memory/note taint blocking, `data/` transcript isolation, `confirm_global`, and content/file size caps (`tests/test_tools_security.py`), also executed via GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 - Channel/supergroup authorization, `.logc`, `.logs`, `.gactive`, and rotating UTF-8 secret-redacting logging (`tests/test_channels.py`, `tests/test_logging.py`)
 - Core, AFK, forwarding, archiving, keyword watch, and AI assistant plugins (`tests/test_plugins.py`, `tests/test_utils.py`)
 

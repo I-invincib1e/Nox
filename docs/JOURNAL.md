@@ -62,6 +62,10 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
   - Migrated `memories` non-destructively (`memory_kind`, `status`, `subject_key`, `reinforce_count`, `last_accessed_at`, `superseded_by`, `decay_rate`) and added `mounted_contexts`.
   - Implemented selective background turn digestion (`AUTO_MEMORY_DIGEST_EVERY`), write-path exact/semantic deduplication (`REINFORCE`), conflict supersession (`SUPERSEDES`), cluster summarization + decayed archiving (`consolidate`), exponential temporal decay ranking, structured `.logc` memory cards, `.sum --save`, `.mount`, and `/auto memory <digest|consolidate|history>`.
   - Added 7-check `evals/memory_lifecycle.json` benchmark achieving `7/7 (100.0%)` live on Gemini (`18` calls, `1,573` tokens, `$0.000282` est. USD) after tightening `_RECONCILE_PROMPT` so superseded stack terms aren't echoed into current merged truths.
+- **Tool, SSRF & Workspace Security Hardening (`tools/builtin.py`, `permissions.py`, `tool_registry.py`, `decision_engine.py`, `.github/workflows/ci.yml`):**
+  - Closed SSRF redirect bypasses (`follow_redirects=False` with 5-hop revalidation), DNS rebinding (`_parse_and_pin_public_url` pins resolved public IP with `Host` header + HTTPS `sni_hostname`), fail-closed DNS errors, embedded credentials, IPv4-mapped IPv6/CGNAT addresses, and `512 KB` response size limits.
+  - Fixed `memory_save` global-scope leakage (defaults to `personal` in private mode / `group` in groups, requires `confirm_global=true`), replaced `[Verified tool output]` framing with `<tool_output ... trust="untrusted_data">`, and locked per-turn web taint (`untrusted_sources`) so reading web content blocks `memory_save` and `note_writer` in the same turn.
+  - Blocked `data/` (except `data/notes/`) in `validate_workspace_path`—closing `data/conversations/*.jsonl`, logs, and SQLite WAL/SHM sidecars—added size/turn write bounds on `memory_save` (`1,000` chars, `3`/turn) and `note_writer` (`16 KB`/call, `256 KB`/file, `3`/turn), added cross-platform CI (`.github/workflows/ci.yml`), and expanded `tests/test_tools_security.py` (`67` total tests passing).
 
 ---
 

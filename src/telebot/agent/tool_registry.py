@@ -16,6 +16,7 @@ from telebot.agent.permissions import (
 )
 
 logger = logging.getLogger(__name__)
+_UNTRUSTED_SOURCE_TOOLS = frozenset({"webpage_reader", "web_search", "workspace_file_reader"})
 
 
 class ToolExecutionError(RuntimeError):
@@ -148,6 +149,8 @@ class ToolRegistry:
             raise
 
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if spec.name in _UNTRUSTED_SOURCE_TOOLS:
+            ctx.untrusted_sources.add(spec.name)
         text = str(raw_output)
         truncated = len(text) > spec.max_output_chars
         logger.info(
