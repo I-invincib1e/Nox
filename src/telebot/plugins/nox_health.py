@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from telebot.commands import BotContext
 from telebot.logging_setup import get_runtime_log_level
@@ -47,6 +47,17 @@ def setup(ctx: BotContext) -> None:
                 rows.append(("Autonomy", "ENABLED" if state.enabled else "DISABLED"))
             except Exception:
                 rows.append(("Autonomy", "UNKNOWN"))
+            try:
+                since_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                usage = ctx.agent.memory_db.get_ai_usage_summary(since_iso=since_24h)
+                rows.append(
+                    (
+                        "AI usage (24h)",
+                        f"{usage.calls} calls / {usage.total_tokens:,} tok / ${usage.estimated_cost_usd:.4f}",
+                    )
+                )
+            except Exception:
+                rows.append(("AI usage (24h)", "UNKNOWN"))
         else:
             rows.append(("Agent", "UNINITIALIZED"))
         lines = ["NØX // VITAL SIGNS", "━━━━━━━━━━━━━━━━━━━━━━━━━━━━"]

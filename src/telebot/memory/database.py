@@ -58,6 +58,50 @@ class GroupSetting:
     updated_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class ModelUsageRow:
+    """Aggregated token/cost telemetry for one model."""
+
+    model_used: str
+    calls: int
+    fallback_calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    thought_tokens: int
+    total_tokens: int
+    estimated_cost_usd: float
+    unpriced_calls: int
+    avg_latency_ms: float
+
+
+@dataclass(frozen=True, slots=True)
+class ScopeUsageRow:
+    """Aggregated token/cost telemetry for a single call scope."""
+
+    scope: str
+    calls: int
+    total_tokens: int
+    estimated_cost_usd: float
+
+
+@dataclass(frozen=True, slots=True)
+class AIUsageSummary:
+    """Aggregated token, cost, fallback, and latency telemetry across AI requests."""
+
+    calls: int
+    failed_calls: int
+    fallback_calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    thought_tokens: int
+    total_tokens: int
+    estimated_cost_usd: float
+    unpriced_calls: int
+    avg_latency_ms: float
+    by_model: tuple[ModelUsageRow, ...]
+    by_scope: tuple[ScopeUsageRow, ...]
+
+
 class MemoryDatabase:
     """SQLite database backing the agent's memory and autonomy configuration."""
 
@@ -116,6 +160,29 @@ class MemoryDatabase:
                     style TEXT NOT NULL DEFAULT 'adaptive',
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS ai_usage_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    provider TEXT NOT NULL,
+                    operation TEXT NOT NULL,
+                    requested_model TEXT NOT NULL,
+                    model_used TEXT NOT NULL,
+                    fallback_used INTEGER NOT NULL DEFAULT 0,
+                    scope TEXT NOT NULL DEFAULT '',
+                    chat_id INTEGER,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    thought_tokens INTEGER NOT NULL DEFAULT 0,
+                    total_tokens INTEGER NOT NULL DEFAULT 0,
+                    estimated_cost_usd REAL,
+                    latency_ms REAL NOT NULL DEFAULT 0.0,
+                    success INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_ai_usage_created_at
+                    ON ai_usage_logs (created_at);
+                CREATE INDEX IF NOT EXISTS idx_ai_usage_model
+                    ON ai_usage_logs (model_used);
                 """
             )
 
@@ -377,4 +444,157 @@ class MemoryDatabase:
             style=row["style"],
             updated_at=row["updated_at"],
         )
+
+    # -- AI Token & Cost Telemetry -------------------------------------------
+
+    def record_ai_usage(
+        self,
+        *,
+        provider: str,
+        operation: str,
+        requested_model: str,
+        model_used: str,
+        fallback_used: bool,
+        prompt_tokens: int,
+        completion_tokens: int,
+        thought_tokens: int,
+        total_tokens: int,
+        estimated_cost_usd: float | None,
+        latency_ms: float,
+        scope: str = "",
+        chat_id: int | None = None,
+        success: bool = True,
+    ) -> None:
+        """Persist a single AI call telemetry row."""
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO ai_usage_logs (
+                    provider, operation, requested_model, model_used, fallback_used,
+                    scope, chat_id, prompt_tokens, completion_tokens, thought_tokens,
+                    total_tokens, estimated_cost_usd, latency_ms, success, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    provider,
+                    operation,
+                    requested_model,
+                    model_used,
+                    int(bool(fallback_used)),
+                    scope,
+                    chat_id,
+                    max(0, int(prompt_tokens)),
+                    max(0, int(completion_tokens)),
+                    max(0, int(thought_tokens)),
+                    max(0, int(total_tokens)),
+                    estimated_cost_usd,
+                    max(0.0, float(latency_ms)),
+                    int(bool(success)),
+                    _utc_now_iso(),
+                ),
+            )
+
+    def get_ai_usage_summary(self, *, since_iso: str | None = None) -> AIUsageSummary:
+        """Aggregate token, cost, fallback, and latency statistics."""
+        where_clause = "WHERE created_at >= ?" if since_iso else ""
+        params: tuple[str, ...] = (since_iso,) if since_iso else ()
+
+        totals = self._conn.execute(
+            f"""
+            SELECT
+                COUNT(*) AS calls,
+                COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) AS failed_calls,
+                COALESCE(SUM(fallback_used), 0) AS fallback_calls,
+                COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                COALESCE(SUM(thought_tokens), 0) AS thought_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS cost_usd,
+                COALESCE(SUM(CASE WHEN success = 1 AND estimated_cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+                COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
+            FROM ai_usage_logs
+            {where_clause}
+            """,
+            params,
+        ).fetchone()
+
+        model_rows = self._conn.execute(
+            f"""
+            SELECT
+                model_used,
+                COUNT(*) AS calls,
+                COALESCE(SUM(fallback_used), 0) AS fallback_calls,
+                COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                COALESCE(SUM(thought_tokens), 0) AS thought_tokens,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS cost_usd,
+                COALESCE(SUM(CASE WHEN success = 1 AND estimated_cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+                COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
+            FROM ai_usage_logs
+            {where_clause}
+            GROUP BY model_used
+            ORDER BY total_tokens DESC, calls DESC
+            """,
+            params,
+        ).fetchall()
+
+        scope_rows = self._conn.execute(
+            f"""
+            SELECT
+                CASE WHEN scope = '' THEN operation ELSE scope END AS scope_label,
+                COUNT(*) AS calls,
+                COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS cost_usd
+            FROM ai_usage_logs
+            {where_clause}
+            GROUP BY scope_label
+            ORDER BY total_tokens DESC, calls DESC
+            """,
+            params,
+        ).fetchall()
+
+        return AIUsageSummary(
+            calls=int(totals["calls"]),
+            failed_calls=int(totals["failed_calls"]),
+            fallback_calls=int(totals["fallback_calls"]),
+            prompt_tokens=int(totals["prompt_tokens"]),
+            completion_tokens=int(totals["completion_tokens"]),
+            thought_tokens=int(totals["thought_tokens"]),
+            total_tokens=int(totals["total_tokens"]),
+            estimated_cost_usd=round(float(totals["cost_usd"]), 6),
+            unpriced_calls=int(totals["unpriced_calls"]),
+            avg_latency_ms=round(float(totals["avg_latency_ms"]), 1),
+            by_model=tuple(
+                ModelUsageRow(
+                    model_used=str(r["model_used"]),
+                    calls=int(r["calls"]),
+                    fallback_calls=int(r["fallback_calls"]),
+                    prompt_tokens=int(r["prompt_tokens"]),
+                    completion_tokens=int(r["completion_tokens"]),
+                    thought_tokens=int(r["thought_tokens"]),
+                    total_tokens=int(r["total_tokens"]),
+                    estimated_cost_usd=round(float(r["cost_usd"]), 6),
+                    unpriced_calls=int(r["unpriced_calls"]),
+                    avg_latency_ms=round(float(r["avg_latency_ms"]), 1),
+                )
+                for r in model_rows
+            ),
+            by_scope=tuple(
+                ScopeUsageRow(
+                    scope=str(r["scope_label"]),
+                    calls=int(r["calls"]),
+                    total_tokens=int(r["total_tokens"]),
+                    estimated_cost_usd=round(float(r["cost_usd"]), 6),
+                )
+                for r in scope_rows
+            ),
+        )
+
+    def reset_ai_usage(self) -> int:
+        """Delete persisted AI usage rows and return the number deleted."""
+        with self._conn:
+            cur = self._conn.execute("DELETE FROM ai_usage_logs")
+            return cur.rowcount
 

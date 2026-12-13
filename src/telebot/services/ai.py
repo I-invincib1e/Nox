@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Sequence
 
@@ -49,6 +50,109 @@ class MediaAttachment:
     filename: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class AIUsageRecord:
+    """Per-call token, latency, fallback, and estimated cost telemetry."""
+
+    provider: str
+    operation: str
+    requested_model: str
+    model_used: str
+    fallback_used: bool
+    prompt_tokens: int
+    completion_tokens: int
+    thought_tokens: int
+    total_tokens: int
+    estimated_cost_usd: float | None
+    latency_ms: float
+    scope: str = ""
+    chat_id: int | None = None
+    success: bool = True
+    error: str = ""
+
+
+# Reference public list rates (USD per 1M input / output tokens).
+# Preview/experimental or unrecognised models intentionally return None instead
+# of guessing unverified pricing.
+_MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("gemini-3.5-flash-lite", (0.10, 0.40)),
+    ("gemini-3.1-flash-lite", (0.10, 0.40)),
+    ("gemini-2.5-flash-lite", (0.10, 0.40)),
+    ("gemini-flash-lite-latest", (0.10, 0.40)),
+    ("gemini-3.8-flash", (0.30, 2.50)),
+    ("gemini-3.7-flash", (0.30, 2.50)),
+    ("gemini-3.6-flash", (0.30, 2.50)),
+    ("gemini-3.5-flash", (0.30, 2.50)),
+    ("gemini-3-flash-preview", (0.30, 2.50)),
+    ("gemini-2.5-flash", (0.30, 2.50)),
+    ("gemini-flash-latest", (0.30, 2.50)),
+    ("gemini-3.1-pro-preview", (1.25, 10.00)),
+    ("gemini-2.5-pro", (1.25, 10.00)),
+    ("gemini-pro-latest", (1.25, 10.00)),
+    ("gemini-embedding-001", (0.15, 0.00)),
+    ("gpt-4o-mini", (0.15, 0.60)),
+    ("gpt-4o", (2.50, 10.00)),
+    ("gpt-4.1-mini", (0.40, 1.60)),
+    ("gpt-4.1-nano", (0.10, 0.40)),
+    ("gpt-4.1", (2.00, 8.00)),
+)
+
+
+def estimate_cost_usd(
+    provider: str,
+    model: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    thought_tokens: int = 0,
+) -> float | None:
+    """Estimate call cost in USD from reference public pricing, or None if unknown."""
+    if provider == "ollama":
+        return 0.0
+    lowered = model.strip().lower()
+    if not lowered:
+        return None
+    for prefix, (in_rate, out_rate) in _MODEL_PRICING_PER_1M:
+        if lowered == prefix or lowered.startswith(prefix + "-"):
+            billed_output = max(0, completion_tokens) + max(0, thought_tokens)
+            cost = (max(0, prompt_tokens) * in_rate + billed_output * out_rate) / 1_000_000.0
+            return round(cost, 8)
+    return None
+
+
+def _safe_nonneg_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_gemini_usage(data: dict[str, Any]) -> tuple[int, int, int, int]:
+    meta = data.get("usageMetadata")
+    if not isinstance(meta, dict):
+        return 0, 0, 0, 0
+    prompt_t = _safe_nonneg_int(meta.get("promptTokenCount"))
+    comp_t = _safe_nonneg_int(meta.get("candidatesTokenCount"))
+    thought_t = _safe_nonneg_int(meta.get("thoughtsTokenCount"))
+    total_t = _safe_nonneg_int(meta.get("totalTokenCount")) or (prompt_t + comp_t + thought_t)
+    return prompt_t, comp_t, thought_t, total_t
+
+
+def _extract_openai_usage(data: dict[str, Any]) -> tuple[int, int, int, int]:
+    usage = data.get("usage")
+    if not isinstance(usage, dict):
+        return 0, 0, 0, 0
+    prompt_t = _safe_nonneg_int(usage.get("prompt_tokens"))
+    comp_t = _safe_nonneg_int(usage.get("completion_tokens"))
+    details = usage.get("completion_tokens_details")
+    thought_t = (
+        _safe_nonneg_int(details.get("reasoning_tokens"))
+        if isinstance(details, dict)
+        else 0
+    )
+    total_t = _safe_nonneg_int(usage.get("total_tokens")) or (prompt_t + comp_t)
+    return prompt_t, comp_t, thought_t, total_t
+
+
 class AIService:
     """Provider-agnostic async LLM client built on httpx."""
 
@@ -58,6 +162,7 @@ class AIService:
         *,
         client: httpx.AsyncClient | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        usage_callback: Callable[[AIUsageRecord], None] | None = None,
     ) -> None:
         self._settings = settings
         self._owns_client = client is None
@@ -65,6 +170,25 @@ class AIService:
             timeout=settings.ai_timeout_seconds,
             transport=transport,
         )
+        self._usage_callback = usage_callback
+        self._last_usage: AIUsageRecord | None = None
+
+    @property
+    def last_usage(self) -> AIUsageRecord | None:
+        """Return telemetry for the most recently completed AI request."""
+        return self._last_usage
+
+    def set_usage_callback(self, callback: Callable[[AIUsageRecord], None] | None) -> None:
+        """Register or clear a synchronous callback invoked after each AI API attempt."""
+        self._usage_callback = callback
+
+    def _emit_usage(self, record: AIUsageRecord) -> None:
+        self._last_usage = record
+        if self._usage_callback is not None:
+            try:
+                self._usage_callback(record)
+            except Exception as exc:
+                logger.debug("Usage callback failed: %s", exc)
 
     @property
     def settings(self) -> Settings:
@@ -202,6 +326,8 @@ class AIService:
         temperature: float | None = None,
         json_mode: bool = False,
         model: str | None = None,
+        scope: str = "",
+        chat_id: int | None = None,
     ) -> str:
         """Generate a completion using primary model with automatic fallback on transient errors."""
         if not self.is_configured:
@@ -224,6 +350,7 @@ class AIService:
                 if fb and fb not in candidates:
                     candidates.append(fb)
 
+        operation = "json" if json_mode else "completion"
         last_err: AIError | None = None
         for idx, candidate in enumerate(candidates):
             t0 = time.perf_counter()
@@ -238,7 +365,7 @@ class AIService:
             )
             try:
                 if self._settings.ai_provider == "gemini":
-                    result = await self._complete_gemini(
+                    result, usage_counts = await self._complete_gemini(
                         prompt,
                         model=candidate,
                         system_prompt=sys_text,
@@ -249,7 +376,7 @@ class AIService:
                         json_mode=json_mode,
                     )
                 else:
-                    result = await self._complete_openai(
+                    result, usage_counts = await self._complete_openai(
                         prompt,
                         model=candidate,
                         system_prompt=sys_text,
@@ -260,20 +387,73 @@ class AIService:
                         json_mode=json_mode,
                     )
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                prompt_t, comp_t, thought_t, total_t = usage_counts
+                cost_usd = (
+                    estimate_cost_usd(
+                        self._settings.ai_provider,
+                        candidate,
+                        prompt_t,
+                        comp_t,
+                        thought_t,
+                    )
+                    if total_t > 0
+                    else None
+                )
+                usage_rec = AIUsageRecord(
+                    provider=self._settings.ai_provider,
+                    operation=operation,
+                    requested_model=primary,
+                    model_used=candidate,
+                    fallback_used=idx > 0,
+                    prompt_tokens=prompt_t,
+                    completion_tokens=comp_t,
+                    thought_tokens=thought_t,
+                    total_tokens=total_t,
+                    estimated_cost_usd=cost_usd,
+                    latency_ms=elapsed_ms,
+                    scope=scope,
+                    chat_id=chat_id,
+                    success=True,
+                )
+                self._emit_usage(usage_rec)
+                cost_str = f"${cost_usd:.6f}" if cost_usd is not None else "n/a"
                 logger.info(
-                    "AI completion ok | provider=%s | model=%s | chars_in=%d | chars_out=%d | json=%s | elapsed=%.0fms",
+                    "AI completion ok | provider=%s | model=%s | fallback=%s | tokens=%d (in=%d, out=%d, think=%d) | cost=%s | elapsed=%.0fms",
                     self._settings.ai_provider,
                     candidate,
-                    len(prompt),
-                    len(result),
-                    json_mode,
+                    idx > 0,
+                    total_t,
+                    prompt_t,
+                    comp_t,
+                    thought_t,
+                    cost_str,
                     elapsed_ms,
                 )
                 return result
             except AIError as exc:
                 last_err = exc
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                if not exc.retryable or idx == len(candidates) - 1:
+                is_terminal = not exc.retryable or idx == len(candidates) - 1
+                if is_terminal:
+                    self._emit_usage(
+                        AIUsageRecord(
+                            provider=self._settings.ai_provider,
+                            operation=operation,
+                            requested_model=primary,
+                            model_used=candidate,
+                            fallback_used=idx > 0,
+                            prompt_tokens=0,
+                            completion_tokens=0,
+                            thought_tokens=0,
+                            total_tokens=0,
+                            estimated_cost_usd=None,
+                            latency_ms=elapsed_ms,
+                            scope=scope,
+                            chat_id=chat_id,
+                            success=False,
+                            error=str(exc)[:240],
+                        )
+                    )
                     logger.error(
                         "AI completion failed | provider=%s | model=%s | status=%s | retryable=%s | elapsed=%.0fms | err=%s",
                         self._settings.ai_provider,
@@ -304,6 +484,8 @@ class AIService:
         max_tokens: int | None = None,
         temperature: float = 0.2,
         model: str | None = None,
+        scope: str = "",
+        chat_id: int | None = None,
     ) -> dict[str, Any]:
         """Generate and parse a JSON object response from the configured model."""
         raw = await self.complete(
@@ -315,6 +497,8 @@ class AIService:
             temperature=temperature,
             json_mode=True,
             model=model,
+            scope=scope,
+            chat_id=chat_id,
         )
         cleaned = _strip_json_fences(raw)
         try:
@@ -327,7 +511,14 @@ class AIService:
             raise AIError("Expected JSON object from model.")
         return parsed
 
-    async def embed(self, text: str, *, model: str | None = None) -> list[float] | None:
+    async def embed(
+        self,
+        text: str,
+        *,
+        model: str | None = None,
+        scope: str = "memory_embed",
+        chat_id: int | None = None,
+    ) -> list[float] | None:
         """Generate a dense embedding vector when supported, returning None on fallback."""
         cleaned = text.strip()
         if not cleaned or not self.is_configured:
@@ -343,6 +534,31 @@ class AIService:
                 }
                 payload = {"content": {"parts": [{"text": cleaned[:8000]}]}}
                 data = await self._post_json(url, headers=headers, payload=payload)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                prompt_t, comp_t, thought_t, total_t = _extract_gemini_usage(data)
+                cost_usd = (
+                    estimate_cost_usd("gemini", embed_model, prompt_t, comp_t, thought_t)
+                    if total_t > 0
+                    else None
+                )
+                self._emit_usage(
+                    AIUsageRecord(
+                        provider=self._settings.ai_provider,
+                        operation="embedding",
+                        requested_model=embed_model,
+                        model_used=embed_model,
+                        fallback_used=False,
+                        prompt_tokens=prompt_t,
+                        completion_tokens=comp_t,
+                        thought_tokens=thought_t,
+                        total_tokens=total_t,
+                        estimated_cost_usd=cost_usd,
+                        latency_ms=elapsed_ms,
+                        scope=scope,
+                        chat_id=chat_id,
+                        success=True,
+                    )
+                )
                 values = data.get("embedding", {}).get("values")  # type: ignore[union-attr]
                 dims = len(values) if isinstance(values, list) else 0
                 logger.debug(
@@ -350,14 +566,34 @@ class AIService:
                     embed_model,
                     len(cleaned),
                     dims,
-                    (time.perf_counter() - t0) * 1000.0,
+                    elapsed_ms,
                 )
                 return [float(v) for v in values] if isinstance(values, list) else None
         except Exception as exc:
+            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            self._emit_usage(
+                AIUsageRecord(
+                    provider=self._settings.ai_provider,
+                    operation="embedding",
+                    requested_model=embed_model,
+                    model_used=embed_model,
+                    fallback_used=False,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    thought_tokens=0,
+                    total_tokens=0,
+                    estimated_cost_usd=None,
+                    latency_ms=elapsed_ms,
+                    scope=scope,
+                    chat_id=chat_id,
+                    success=False,
+                    error=str(exc)[:240],
+                )
+            )
             logger.warning(
                 "AI embed fallback to lexical | model=%s | elapsed=%.0fms | err=%s",
                 embed_model,
-                (time.perf_counter() - t0) * 1000.0,
+                elapsed_ms,
                 exc,
             )
             return None
@@ -374,7 +610,7 @@ class AIService:
         max_tokens: int,
         temperature: float,
         json_mode: bool,
-    ) -> str:
+    ) -> tuple[str, tuple[int, int, int, int]]:
         messages: list[dict[str, Any]] = []
         if system_prompt:
             messages.append({"role": "system", "content": system_prompt})
@@ -417,7 +653,7 @@ class AIService:
 
         if not isinstance(text, str) or not text.strip():
             raise AIError("AI returned an empty response.")
-        return text.strip()
+        return text.strip(), _extract_openai_usage(data)
 
     async def _complete_gemini(
         self,
@@ -430,7 +666,7 @@ class AIService:
         max_tokens: int,
         temperature: float,
         json_mode: bool,
-    ) -> str:
+    ) -> tuple[str, tuple[int, int, int, int]]:
         contents: list[dict[str, object]] = []
         for turn in history:
             role = "model" if turn.role == "assistant" else "user"
@@ -482,7 +718,7 @@ class AIService:
 
         if not text.strip():
             raise AIError("Gemini returned an empty response.")
-        return text.strip()
+        return text.strip(), _extract_gemini_usage(data)
 
     async def _post_json(
         self,

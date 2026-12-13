@@ -222,11 +222,18 @@ def setup(ctx: BotContext) -> None:
                 return
             tools_str = ", ".join(trace.tools_used) if trace.tools_used else "none"
             decision = {"HOLD": "HOLD", "REACT": "REACT", "REPLY": "RESPOND"}.get(trace.action, "STAY SILENT")
+            tier_label = trace.signal_tier or "n/a"
+            state_label = trace.social_state or "n/a"
+            addr_label = trace.addressed_to or "n/a"
+            model_label = trace.model_used or ctx.settings.ai_model
+            fb_label = " *(fallback)*" if trace.fallback_used else ""
+            gate_line = f"\n- **Gate:** `{trace.gate_reason}`" if trace.gate_reason and trace.gate_reason != "ok" else ""
             lines = [
                 "**NØX // INSTINCT — Latest Decision**",
                 f"- **Group:** {trace.chat_title} (`{trace.chat_id}`)",
-                f"- **Decision:** `{decision}` (score `{trace.relevance_score:.2f}`)",
-                f"- **Style:** `{trace.style}` | **Memories used:** `{trace.memories_used}` | **Tools:** `{tools_str}`",
+                f"- **Decision:** `{decision}` (score `{trace.relevance_score:.2f}`, tier `{tier_label}`, state `{state_label}`, to `{addr_label}`)",
+                f"- **Model:** `{model_label}`{fb_label}",
+                f"- **Style:** `{trace.style}` | **Memories used:** `{trace.memories_used}` | **Tools:** `{tools_str}`{gate_line}",
                 f"- **Reasoning:** {trace.reason}",
             ]
             await edit_or_reply(event, "\n".join(lines))

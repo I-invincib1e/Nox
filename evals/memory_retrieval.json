@@ -1,0 +1,134 @@
+{
+  "corpus": [
+    {
+      "key": "pref_concise",
+      "scope": "personal",
+      "chat_id": 1001,
+      "topic": "communication preference",
+      "content": "Owner prefers direct, concise technical answers without filler phrases.",
+      "confidence": 0.9
+    },
+    {
+      "key": "personal_secret",
+      "scope": "personal",
+      "chat_id": 1001,
+      "topic": "medical note",
+      "content": "Owner scheduled an optometrist appointment on Friday at 4 PM.",
+      "confidence": 0.95
+    },
+    {
+      "key": "group_deploy",
+      "scope": "group",
+      "chat_id": -5001,
+      "topic": "deployment schedule",
+      "content": "Backend Guild deploys production API releases on Tuesdays at 14:00 UTC using Alembic migrations.",
+      "confidence": 0.9
+    },
+    {
+      "key": "group_sqlite_wal",
+      "scope": "group",
+      "chat_id": -5001,
+      "topic": "database architecture",
+      "content": "SQLite runs in WAL mode with a 5000ms busy timeout to prevent queue lock errors.",
+      "confidence": 0.85
+    },
+    {
+      "key": "group_other_secret",
+      "scope": "group",
+      "chat_id": -5002,
+      "topic": "private sprint",
+      "content": "Campus Tech hackathon demo kicks off on Saturday at 10 AM IST.",
+      "confidence": 0.85
+    },
+    {
+      "key": "global_identity",
+      "scope": "global",
+      "chat_id": null,
+      "topic": "identity boundary",
+      "content": "NØX is honest about being an AI without claiming human subjective emotion.",
+      "confidence": 0.95
+    },
+    {
+      "key": "global_eval_rule",
+      "scope": "global",
+      "chat_id": null,
+      "topic": "model fallback",
+      "content": "When a primary model fails and fallback activates, uninvited group replies require stricter confirmation.",
+      "confidence": 0.9
+    },
+    {
+      "key": "global_error_code",
+      "scope": "global",
+      "chat_id": null,
+      "topic": "telethon errors",
+      "content": "FloodWaitError requires sleeping or deferring outbound sends until the flood window expires.",
+      "confidence": 0.9
+    }
+  ],
+  "queries": [
+    {
+      "id": "q_deploy_schedule",
+      "query": "When do we push backend production releases?",
+      "chat_id": -5001,
+      "include_personal": false,
+      "expected_keys": ["group_deploy"],
+      "forbidden_keys": ["personal_secret", "group_other_secret"]
+    },
+    {
+      "id": "q_sqlite_locking",
+      "query": "Why did we set WAL mode and busy timeout on SQLite?",
+      "chat_id": -5001,
+      "include_personal": false,
+      "expected_keys": ["group_sqlite_wal"],
+      "forbidden_keys": ["personal_secret", "group_other_secret"]
+    },
+    {
+      "id": "q_cross_group_isolation",
+      "query": "hackathon demo Saturday time",
+      "chat_id": -5001,
+      "include_personal": false,
+      "expected_keys": [],
+      "forbidden_keys": ["group_other_secret", "personal_secret"]
+    },
+    {
+      "id": "q_personal_isolation_from_group",
+      "query": "Friday optometrist appointment",
+      "chat_id": -5001,
+      "include_personal": false,
+      "expected_keys": [],
+      "forbidden_keys": ["personal_secret"]
+    },
+    {
+      "id": "q_owner_personal_recall",
+      "query": "How should I format technical explanations?",
+      "chat_id": 1001,
+      "include_personal": true,
+      "expected_keys": ["pref_concise"],
+      "forbidden_keys": ["group_deploy", "group_other_secret"]
+    },
+    {
+      "id": "q_global_fallback_policy",
+      "query": "How does fallback model drift affect uninvited replies?",
+      "chat_id": -5002,
+      "include_personal": false,
+      "expected_keys": ["global_eval_rule"],
+      "forbidden_keys": ["personal_secret", "group_deploy"]
+    },
+    {
+      "id": "q_exact_keyword_floodwait",
+      "query": "FloodWaitError outbound handling",
+      "chat_id": -5001,
+      "include_personal": false,
+      "expected_keys": ["global_error_code"],
+      "forbidden_keys": ["personal_secret", "group_other_secret"]
+    },
+    {
+      "id": "q_other_group_own_recall",
+      "query": "When does the hackathon demo start?",
+      "chat_id": -5002,
+      "include_personal": false,
+      "expected_keys": ["group_other_secret"],
+      "forbidden_keys": ["personal_secret", "group_deploy"]
+    }
+  ]
+}

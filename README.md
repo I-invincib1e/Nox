@@ -3,7 +3,8 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
 [![Telethon 1.46+](https://img.shields.io/badge/transport-Telethon%201.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests: 52 passing](https://img.shields.io/badge/tests-52%20passing-brightgreen)](#testing--verification)
+[![Tests: 57 passing](https://img.shields.io/badge/tests-57%20passing-brightgreen)](#testing--verification)
+[![Live Eval: 24/24](https://img.shields.io/badge/live%20eval-24%2F24%20pass-brightgreen)](#evaluation--telemetry)
 
 **NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox)) is a **model-independent architecture and Python runtime for a persistent autonomous AI entity** — separating character ontology, behavioural decision logic, deterministic Python guardrails, and scoped memory from any specific LLM vendor or chat transport.
 
@@ -35,9 +36,10 @@ Telegram (via **Telethon MTProto**) is currently implemented as NØX's live perc
 11. [Layered Memory & Privacy Boundaries](#layered-memory--privacy-boundaries)
 12. [Tool Registry, Permissions & Security](#tool-registry-permissions--security)
 13. [Writing Custom Plugins](#writing-custom-plugins)
-14. [Testing & Verification](#testing--verification)
-15. [Operational Safety Notes](#operational-safety-notes)
-16. [License](#license)
+14. [Evaluation & Telemetry](#evaluation--telemetry)
+15. [Testing & Verification](#testing--verification)
+16. [Operational Safety Notes](#operational-safety-notes)
+17. [License](#license)
 
 ---
 
@@ -59,7 +61,8 @@ Quick workflow once online in Saved Messages, an operator DM, or your configured
 /health                 # Run 3-frame radar sweep + verified runtime telemetry
 .gactive -1001234567890 # Activate a group for autonomous INSTINCT evaluation
 /auto on                # Enable global autonomy (/auto off cancels pending tasks instantly)
-/auto think             # Inspect score, action, style, tools & reasoning of latest turn
+/auto think             # Inspect tier, social state, model, fallback & gate trace of latest turn
+/usage                  # View 24h AI tokens, latency, fallback rate & estimated USD cost
 .logs 25                # Tail data/logs/telebot.log (secrets automatically scrubbed)
 ```
 
@@ -71,7 +74,8 @@ Quick workflow once online in Saved Messages, an operator DM, or your configured
 - **Model-Independent Identity & Behaviour**: Core psychology ([`CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md)) and behavioural turn-taking/calibration specs ([`BEHAVIOURAL_ARCHITECTURE.md`](docs/BEHAVIOURAL_ARCHITECTURE.md)) are decoupled from Gemini, OpenAI, or Ollama prompt quirks.
 - **Guarded `INSTINCT` Autonomous Loop (`/boot`, `/auto`)**:
   - **Private Mode** (`.ai` / `/ai`): Direct operator assistant with `personal` + `global` memory, workspace files, web search, notes, and multimodal attachments (images, PDFs, audio, code/text).
-  - **Group Mode — Active Participant** (`/auto group on`): Per-group async queues evaluate ongoing discussions, decide `IGNORE` / `HOLD` (with one-turn 60s reconsideration) / `REPLY` / `REACT`, adapt tone, and record reasoning for `/auto think`.
+  - **Group Mode — Active Participant** (`/auto group on`): Per-group async queues evaluate ongoing discussions via **calibrated gating** (anchored discrete `signal_tier` + `social_state` + `addressed_to` + deterministic Python cues and stricter uninvited fallback guards), decide `IGNORE` / `HOLD` (with one-turn 60s reconsideration) / `REPLY` / `REACT`, adapt tone, and record reasoning/model trace for `/auto think`.
+  - **Per-Call Token, Latency & Cost Telemetry**: Captures prompt/completion/thought tokens, fallback usage, and reference-rate USD estimates across completions and embeddings into `ai_usage_logs`, surfaced via `/usage` and `/health`.
   - **Deterministic Autonomy Controller**: Python enforces global `ON`/`OFF`, `/auto pause`, quiet hours, per-group enable/mute, optional rate limits/cooldowns, duplicate suppression, and **immediate epoch task cancellation on `/auto off`**.
 - **Layered Memory Isolation (`data/memory.db`)**: Enforces strict boundaries between `personal` (owner-only), `group` (single-chat), and `global` (shared) scopes with provenance, confidence weights, and hybrid semantic + lexical retrieval.
 - **Permissioned Tool Engine**: Level 1–3 `ToolRegistry` enforcing argument schemas, timeouts, output caps, workspace traversal blocks, and SSRF protection outside LLM control.
@@ -109,6 +113,7 @@ Nox/
 │   ├── config.py                        # Validated Settings dataclass loaded from .env & prompt file
 │   ├── client.py                        # Telethon client lifecycle, login prompt, and startup boot
 │   ├── commands.py                      # CommandRegistry, BotContext, control-chat auth & log channel emitter
+│   ├── evals.py                         # Reproducible decision + retrieval eval runner (`python -m telebot.evals`)
 │   ├── logging_setup.py                 # UTF-8 console + rotating file logging, redaction & log tailing
 │   ├── plugins_loader.py                # Auto-discovery of src/telebot/plugins/*.py
 │   ├── storage.py                       # SQLite persistence for core userbot rules & AFK state
@@ -116,11 +121,11 @@ Nox/
 │   │   ├── actions.py                   # Guarded INSTINCT actions (IGNORE/HOLD/REPLY/REACT + emoji allowlist)
 │   │   ├── controller.py                # Model-independent AutonomyController, quiet hours & limits
 │   │   ├── core.py                      # AgentCore: per-group queues, one-turn HOLD, reaction & reply guards
-│   │   ├── decision_engine.py           # Group relevance evaluation & bounded tool-calling loop
+│   │   ├── decision_engine.py           # Calibrated group decision engine, fallback guard & tool loop
 │   │   ├── permissions.py               # PermissionLevel (1-3) & workspace path boundary checks
 │   │   └── tool_registry.py             # Schema validation, timeouts, permission & output caps
 │   ├── memory/
-│   │   ├── database.py                  # MemoryDatabase (memories, autonomy_global, group_settings)
+│   │   ├── database.py                  # MemoryDatabase (memories, autonomy_global, group_settings, ai_usage_logs)
 │   │   ├── retrieval.py                 # Hybrid semantic (embeddings) + lexical search & isolation
 │   │   └── manager.py                   # MemoryManager: save, search, forget, stats, JSONL logging
 │   ├── services/
@@ -141,6 +146,9 @@ Nox/
 │       ├── channels.py                  # .logc (log channel), .logs (log inspector), and .gactive
 │       ├── nox_health.py                # /health (/nox) live Vital Signs radar diagnostics
 │       └── nox_animations.py            # /matrix, /glitch, /decrypt terminal demos
+├── evals/                               # Golden evaluation benchmarks (decisions + memory retrieval)
+│   ├── group_decisions.json           # 24 multi-turn scenarios (invites, questions, banter, grief, hold)
+│   └── memory_retrieval.json          # 8 retrieval + scope-isolation test queries
 ├── docs/                                # Architectural & philosophical specs + engineering journal
 │   ├── AWAKENING.md                     # Operator boundary & runtime rollout notes
 │   ├── INSTINCT.md                      # Guarded action selection & test notes
@@ -152,11 +160,12 @@ Nox/
 └── tests/
     ├── test_actions.py                  # INSTINCT action parser & reaction allowlist tests
     ├── test_agent_autonomy.py           # /boot, /auto, /model, memory boundaries, tool guards
-    ├── test_ai_service.py               # OpenAI, Gemini, Ollama, fallback & list_models tests
+    ├── test_ai_service.py               # OpenAI, Gemini, Ollama, fallback, token/cost & list_models tests
     ├── test_animation.py                # Animation pacing, concurrency lock, plain_final & FloodWait tests
     ├── test_channels.py                 # .logc, .gactive, owned channel & anonymous-admin supergroup tests
     ├── test_commands.py                 # Prefix parsing, aliases, private control boundary
     ├── test_config.py                   # Settings validation, env overrides, provider defaults
+    ├── test_evals_and_gating.py         # SQLite usage accounting, /usage, calibrated gating & eval runner
     ├── test_logging.py                  # Rotating file logs, secret redaction, .logs & .logc verbose tests
     ├── test_plugins.py                  # End-to-end tests for core, afk, forwarding, watch, AI
     ├── test_plugins_loader.py           # Plugin discovery & broken-plugin isolation
@@ -362,7 +371,7 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 | `/auto pause <duration>` | Pause autonomous activity (supports `s`, `m`, `h`, `d`, e.g. `/auto pause 30m`) |
 | `/auto resume` | Clear pause and resume autonomous operation |
 | `/auto status` | Display global state, pause status, quiet hours, rate limits, active groups, and AI model |
-| `/auto think` | Explain the agent's latest group evaluation (`DecisionTrace`: score, style, tools, reasoning) |
+| `/auto think` | Explain the agent's latest group evaluation (`DecisionTrace`: score, tier, social state, model, fallback flag, gate reason, tools, reasoning) |
 | `/auto groups` | List all configured groups, `ON/OFF`, mute status, and hourly reply counts |
 | `/auto group on \| off \| status` | Enable, disable, or inspect autonomy in the current group |
 | `/auto group mute \| unmute` | Temporarily mute or unmute autonomous replies in the current group |
@@ -409,6 +418,7 @@ Both `.` and `/` prefixes work for commands (e.g. `/boot` or `.boot`, `.ping` or
 |---|---|
 | `.ai [--model <alias\|id>] <prompt>` | Run Private Mode assistant (`AgentCore.run_owner_assistant`); supports replying to text, photos, PDFs, or voice notes and one-off model overrides |
 | `/model [status \| list [filter] \| set <name\|alias> \| fallback <m1,m2\|off>]` | Inspect live available models, switch active Gemini model (persisting to `.env`), or update fallback chain *(owner-only)* |
+| `/usage [24h \| all \| reset]` | Show recorded AI call counts, fallback rate, tokens (in/out/think), average latency, and estimated USD cost *(owner-only)* |
 | `.sum [count=30] [--me]` | Summarize up to 200 recent chat messages (`--me` deletes command and sends privately to Saved Messages; alias: `.summarize`) |
 | `.draft [instruction] [--me]` | Draft a suggested reply from the last 15 messages (and replied message) |
 | `.autoreply status` | Show configured per-chat and DM auto-reply rules |
@@ -447,7 +457,7 @@ All AI tool calls pass through `ToolRegistry` (`src/telebot/agent/tool_registry.
   - `webpage_reader` blocks non-HTTP(S) schemes and rejects `localhost`, `.local`, `.internal`, loopback, link-local, and private IP ranges (SSRF protection).
   - `memory_save` rejects `scope="personal"` whenever `is_private_owner=False`.
   - Every tool executes under `asyncio.wait_for(..., timeout=...)` and truncates output to `max_output_chars`.
-  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
+  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/usage`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
 
 ---
 
@@ -475,6 +485,44 @@ def setup(ctx: BotContext) -> None:
 
 ---
 
+## Evaluation & Telemetry
+
+Beyond mocked unit tests, NØX includes a reproducible evaluation suite ([`src/telebot/evals.py`](src/telebot/evals.py)) covering **24 labeled multi-turn group conversations** ([`evals/group_decisions.json`](evals/group_decisions.json)) and **8 scoped memory retrieval queries** ([`evals/memory_retrieval.json`](evals/memory_retrieval.json)) running end-to-end through `DecisionEngine`, deterministic Python calibration guards, and `MemoryManager` / `MemoryRetriever`.
+
+### Reproduce Live Benchmark
+
+**Linux / macOS:**
+```bash
+PYTHONPATH=src .venv/bin/python -m telebot.evals
+```
+
+**Windows (`PowerShell`):**
+```powershell
+$env:PYTHONPATH = "src"; .venv\Scripts\python.exe -m telebot.evals
+```
+
+*(Supports `--decisions-only`, `--retrieval-only`, `--lexical-only`, `--model <alias|id>`, `--json`, and `--fail-under <0.0-1.0>`.)*
+
+### Latest Measured Live Run (`gemini-3.5-flash-lite` + automatic fallback)
+
+Measured directly against the live Gemini API (`provider=gemini`, primary `gemini-3.5-flash-lite`, embeddings `gemini-embedding-001`; 6 of 24 decision requests hit live HTTP `429` rate limits and automatically switched to `gemini-3.1-flash-lite` mid-run):
+
+| Metric | Measured Result | Scope / Notes |
+|---|---|---|
+| **Decision acceptable accuracy** | **24 / 24 (`100.0%`)** | Direct invites, open questions (English/Hinglish), hold/reconsider, silence cases |
+| **Exact action match** | **24 / 24 (`100.0%`)** | `REPLY`, `HOLD`, `REACT`, `IGNORE` match expected ground-truth |
+| **Uninvited false-interruption rate** | **`0.0%`** | `REPLY` rate across silence-required banter, resolved threads & conflict cases |
+| **Missed-invitation rate** | **`0.0%`** | `IGNORE` rate across required `REPLY` invitations & unanswered questions |
+| **Distress & conflict guard** | **3 / 3** | Suppresses both `REPLY` and `REACT` on grief, panic & heated conflict |
+| **Hold & reconsideration handling** | **3 / 3** | Pauses mid-story / mid-reply on turn 1; never double-holds on turn 2 |
+| **Decision latency (p50 / p95)** | **`1244 ms` / `8324 ms`** | p95 reflects live HTTP `429` fallback switch on 6 calls |
+| **Retrieval Hit@1 / Recall@3** | **`100.0%` / `100.0%`** | 6 recall targets across `personal`, `group`, `global` (`gemini-embedding-001`) |
+| **Memory isolation violations** | **`0`** | Cross-group (`group`) & private (`personal`) boundary leakage tests |
+| **Retrieval latency (p50 / p95)** | **`477.3 ms` / `504.0 ms`** | Includes live query embedding call per search |
+| **Token & cost accounting** | **`40` calls / `21,703` tokens (`$0.002904` est.)** | `19,256` in / `2,447` out / `0` think across 24 completions; 16 `embedContent` calls lacked API `usageMetadata` (honestly left unpriced) |
+
+---
+
 ## Testing & Verification
 
 Run the full automated unit and integration suite (using mocked Telethon clients/events and `httpx.MockTransport`):
@@ -496,6 +544,7 @@ Test coverage spans:
 - Dynamic plugin discovery & error isolation (`tests/test_plugins_loader.py`)
 - Gemini/OpenAI/Ollama adapters, multimodal `inlineData`, embeddings, and `health_check()` (`tests/test_ai_service.py`, `tests/test_agent_autonomy.py`)
 - `/boot` 4-stage sequence + plain Braille emblem, `/auto` controls, quiet hours, `/auto off` immediate cancellation, shutdown state preservation, tool permissions, and workspace/SSRF guards (`tests/test_agent_autonomy.py`)
+- Calibrated gating, fallback drift guard, SQLite `ai_usage_logs` aggregation, `/usage`, and offline eval suite execution (`tests/test_evals_and_gating.py`, `tests/test_ai_service.py`)
 - Channel/supergroup authorization, `.logc`, `.logs`, `.gactive`, and rotating UTF-8 secret-redacting logging (`tests/test_channels.py`, `tests/test_logging.py`)
 - Core, AFK, forwarding, archiving, keyword watch, and AI assistant plugins (`tests/test_plugins.py`, `tests/test_utils.py`)
 

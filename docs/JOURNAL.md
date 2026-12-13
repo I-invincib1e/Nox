@@ -53,6 +53,10 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
 - **Behavioural Architecture v1.0 & AI-System Positioning (`docs/BEHAVIOURAL_ARCHITECTURE.md`, `README.md`, `pyproject.toml`):**
   - Authored NØX's model-independent behavioural specification covering codebase audit (`[IMPLEMENTED]` / `[PARTIAL]` / `[MISSING]`), conversation framing, turn-taking, social/emotional calibration, deterministic Python vs. LLM boundaries, and cross-model decision contracts.
   - Reframed repository documentation to accurately present NØX as a layered, model-independent autonomous AI entity architecture whose current live transport happens to be Telegram MTProto via Telethon.
+- **Token/Cost Accounting, Calibrated Gating & Live Evaluation Harness (`ai.py`, `database.py`, `decision_engine.py`, `evals.py`, `evals/`):**
+  - Added per-call `usageMetadata` / OpenAI `usage` parsing, fallback tracking, reference public-rate USD estimation, SQLite persistence (`ai_usage_logs`), `/usage [24h|all|reset]`, and `/health` 24h usage summary.
+  - Replaced reliance on uncalibrated LLM float scores with anchored discrete classification (`signal_tier`, `social_state`, `addressed_to`) combined with deterministic Python cues (`extract_conversation_signals`), uninvited distress/banter/monopoly vetoes, total-failure fail-closed `IGNORE`, and a stricter **fallback drift guard** whenever a fallback model serves an uninvited evaluation.
+  - Built a 24-case multi-turn group evaluation benchmark (`evals/group_decisions.json`) + 8-query scoped retrieval/isolation benchmark (`evals/memory_retrieval.json`) and ran it live against Gemini (`24/24` exact & acceptable accuracy even with 6 live `429` fallbacks to `gemini-3.1-flash-lite`, `100%` Recall@3, `0` isolation violations, `21,703` tokens, `$0.002904` est. USD across completions).
 
 ---
 
@@ -69,6 +73,7 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
 4. **Live Unsandboxed Network Requirement & Daemon Lifespan:**
    - Standard sandboxed shells block MTProto socket connections (`WinError 5: Access is denied`), requiring unsandboxed execution for live Telegram sessions, and background session tasks can still be terminated when an external host session ends.
 5. **Unwired & Deferred Items:**
+   - **Memory Lifecycle Engine (Queued Next):** Deduplication, periodic consolidation, confidence decay, and contradiction/conflict handling are still missing (memory remains primarily save/search/forget plus JSONL logs).
    - Integrating `CORE_PSYCHOLOGY_AND_PHILOSOPHY.md` into runtime prompt adapters and a persisted evolving/abandoned belief ledger.
    - Building the background Memory + Summary Engine, `.sum --save`, `.mount`, scheduler, persona modes, and BLACKBOX diagnostics.
-   - Automated integration tests still rely on mocked Telethon transports (`FakeTelegram`, `FakeBotClient`, `httpx.MockTransport`) rather than live Telegram reactions/edits.
+   - Automated unit/integration test runs still mock Telethon transports (`FakeTelegram`, `FakeBotClient`, `httpx.MockTransport`), complemented now by the live `python -m telebot.evals` behavioural + retrieval runner against real model APIs.

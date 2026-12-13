@@ -6,6 +6,7 @@ import logging
 import time
 from collections import defaultdict, deque
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 from telethon import events
 
@@ -125,7 +126,12 @@ def setup(ctx: BotContext) -> None:
                     model=model_override,
                 )
             else:
-                reply = await ctx.ai.complete(combined, model=model_override)
+                reply = await ctx.ai.complete(
+                    combined,
+                    model=model_override,
+                    scope="owner_ai",
+                    chat_id=event.chat_id,
+                )
         except AIError as exc:
             logger.warning("Private .ai command failed (chat=%s, model=%s): %s", event.chat_id, model_override, exc)
             await edit_or_reply(event, f"**AI error:** {exc}")
@@ -287,7 +293,12 @@ def setup(ctx: BotContext) -> None:
         chat_title = format_display_name(chat, fallback=str(event.chat_id))
         prompt = f"Chat: {chat_title}\n\n" + "\n".join(transcript)
         try:
-            summary = await ctx.ai.complete(prompt, system_prompt=_DEFAULT_SUMMARY_PROMPT)
+            summary = await ctx.ai.complete(
+                prompt,
+                system_prompt=_DEFAULT_SUMMARY_PROMPT,
+                scope="summary",
+                chat_id=event.chat_id,
+            )
         except AIError as exc:
             await edit_or_reply(event, f"**AI error:** {exc}")
             return
@@ -322,7 +333,12 @@ def setup(ctx: BotContext) -> None:
         parts.append("Instruction: " + (instruction or "Write a helpful, natural reply."))
 
         try:
-            draft = await ctx.ai.complete("\n\n".join(parts), system_prompt=_DEFAULT_DRAFT_PROMPT)
+            draft = await ctx.ai.complete(
+                "\n\n".join(parts),
+                system_prompt=_DEFAULT_DRAFT_PROMPT,
+                scope="draft",
+                chat_id=event.chat_id,
+            )
         except AIError as exc:
             await edit_or_reply(event, f"**AI error:** {exc}")
             return
@@ -412,6 +428,71 @@ def setup(ctx: BotContext) -> None:
             f"Usage: `{prefix}autoreply <status|on|off|dm on|dm off|prompt ...>`",
         )
 
+    @ctx.command(
+        "usage",
+        category="AI",
+        description="Show recorded AI token counts, latency, fallback rate, and estimated USD cost.",
+        usage=f"{prefix}usage [24h | all | reset]",
+        owner_only=True,
+    )
+    async def cmd_usage(ctx: BotContext, event, args: str) -> None:
+        if not ctx.is_control_chat(event):
+            await edit_or_reply(event, "NØX // Usage telemetry available only in Saved Messages, operator DM, or log channel.")
+            return
+        if ctx.agent is None:
+            await edit_or_reply(event, "Agent memory database is not initialized.")
+            return
+
+        sub = args.strip().lower() or "24h"
+        if sub == "reset":
+            deleted = ctx.agent.memory_db.reset_ai_usage()
+            await edit_or_reply(event, f"Cleared `{deleted}` recorded AI usage row(s).")
+            return
+
+        if sub not in {"24h", "all"}:
+            await edit_or_reply(event, f"Usage: `{prefix}usage [24h | all | reset]`")
+            return
+
+        since_iso = (
+            (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+            if sub == "24h"
+            else None
+        )
+        summary = ctx.agent.memory_db.get_ai_usage_summary(since_iso=since_iso)
+        window_label = "Last 24h" if sub == "24h" else "All-time"
+        if summary.calls == 0:
+            await edit_or_reply(event, f"**NØX // AI Telemetry ({window_label})**\nNo AI calls recorded yet.")
+            return
+
+        lines = [
+            f"**NØX // AI Telemetry ({window_label})**",
+            f"- **Calls:** `{summary.calls}` (`{summary.failed_calls}` failed, `{summary.fallback_calls}` fallback)",
+            (
+                f"- **Tokens:** `{summary.total_tokens:,}` total "
+                f"(`{summary.prompt_tokens:,}` in / `{summary.completion_tokens:,}` out"
+                + (f" / `{summary.thought_tokens:,}` think" if summary.thought_tokens else "")
+                + ")"
+            ),
+            f"- **Est. Cost:** `${summary.estimated_cost_usd:.4f}` USD | **Avg Latency:** `{summary.avg_latency_ms:.0f} ms`",
+        ]
+        if summary.unpriced_calls:
+            lines.append(
+                f"- **Note:** `{summary.unpriced_calls}` call(s) used preview/unpriced models (excluded from USD estimate)."
+            )
+        if summary.by_model:
+            lines.append("- **By Model:**")
+            for row in summary.by_model[:6]:
+                fb_note = f", {row.fallback_calls} fb" if row.fallback_calls else ""
+                cost_note = f"${row.estimated_cost_usd:.4f}" if row.unpriced_calls < row.calls else "n/a"
+                lines.append(
+                    f"  - `{row.model_used}`: `{row.calls}` calls{fb_note} | `{row.total_tokens:,}` tok | `{cost_note}` | `{row.avg_latency_ms:.0f}ms`"
+                )
+        if summary.by_scope:
+            scope_parts = [f"`{s.scope}`: {s.calls} ({s.total_tokens:,})" for s in summary.by_scope[:5]]
+            lines.append("- **By Scope:** " + " | ".join(scope_parts))
+        lines.append("*Costs are approximate estimates from reference public pricing; zero counts are never fabricated.*")
+        await edit_or_reply(event, "\n".join(lines))
+
     async def on_incoming(event) -> None:
         text = (getattr(event, "raw_text", None) or "").strip()
         if not text or getattr(event, "sender_id", None) == 777000:
@@ -454,6 +535,8 @@ def setup(ctx: BotContext) -> None:
                 user_turn,
                 system_prompt=sys_prompt,
                 history=list(history),
+                scope="autoreply",
+                chat_id=event.chat_id,
             )
         except AIError as exc:
             logger.warning("AI auto-reply skipped for chat %s: %s", event.chat_id, exc)

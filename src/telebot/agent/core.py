@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import sqlite3
 import time
 from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from telethon.errors import FloodWaitError, RPCError
@@ -25,7 +26,7 @@ from telebot.config import Settings
 from telebot.logging_setup import sanitize_preview
 from telebot.memory.database import MemoryDatabase
 from telebot.memory.manager import MemoryManager
-from telebot.services.ai import AIError, AIService, MediaAttachment
+from telebot.services.ai import AIError, AIService, AIUsageRecord, MediaAttachment
 from telebot.tools.builtin import register_builtin_tools
 from telebot.utils.telegram import format_display_name, split_message
 
@@ -153,6 +154,29 @@ class AgentCore:
         self._action_lock = asyncio.Lock()
         self._flood_until = 0.0
         self._reacted_messages: dict[int, deque[int]] = defaultdict(lambda: deque(maxlen=100))
+        if hasattr(ai, "set_usage_callback"):
+            ai.set_usage_callback(self._record_ai_usage)
+
+    def _record_ai_usage(self, record: AIUsageRecord) -> None:
+        try:
+            self.memory_db.record_ai_usage(
+                provider=record.provider,
+                operation=record.operation,
+                requested_model=record.requested_model,
+                model_used=record.model_used,
+                fallback_used=record.fallback_used,
+                prompt_tokens=record.prompt_tokens,
+                completion_tokens=record.completion_tokens,
+                thought_tokens=record.thought_tokens,
+                total_tokens=record.total_tokens,
+                estimated_cost_usd=record.estimated_cost_usd,
+                latency_ms=record.latency_ms,
+                scope=record.scope,
+                chat_id=record.chat_id,
+                success=record.success,
+            )
+        except sqlite3.Error as exc:
+            logger.debug("Skipped persisting AI usage after DB close/error: %s", exc)
 
     def update_settings(self, new_settings: Settings) -> None:
         """Apply updated Settings across AI client, controller, memory, and decision engine."""
@@ -243,6 +267,8 @@ class AgentCore:
         http_client = getattr(self.tools, "_http_client", None)
         if http_client is not None:
             await http_client.aclose()
+        if hasattr(self.ai, "set_usage_callback"):
+            self.ai.set_usage_callback(None)
         self.memory_db.close()
 
     def stop_autonomous_immediately(self) -> int:
@@ -573,18 +599,7 @@ class AgentCore:
             return False
 
         self.controller.record_decision(
-            DecisionTrace(
-                chat_id=trace.chat_id,
-                chat_title=trace.chat_title,
-                should_respond=True,
-                reason=trace.reason,
-                style=trace.style,
-                relevance_score=trace.relevance_score,
-                memories_used=trace.memories_used,
-                tools_used=tuple(used_tools),
-                timestamp=trace.timestamp,
-                action=Action.REPLY.value,
-            )
+            replace(trace, should_respond=True, tools_used=tuple(used_tools), action=Action.REPLY.value)
         )
 
         reply = split_message(reply.strip())[0]

@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from telebot.config import Settings
-from telebot.services.ai import AIError, AIService, ChatMessage
+from telebot.services.ai import AIError, AIService, AIUsageRecord, ChatMessage, estimate_cost_usd
 
 
 async def test_openai_compatible_completion() -> None:
@@ -174,4 +174,89 @@ async def test_gemini_fallback_on_rate_limit_and_list_models() -> None:
         assert len(auth_calls) == 1
     finally:
         await ai_auth.close()
+
+
+async def test_usage_accounting_gemini_openai_and_fallback() -> None:
+    events: list[AIUsageRecord] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "gemini-3.5-flash-lite:generateContent" in url:
+            return httpx.Response(429, json={"error": {"message": "Rate limit"}})
+        if "gemini-3.5-flash:generateContent" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [{"content": {"parts": [{"text": "Recovered"}]}}],
+                    "usageMetadata": {
+                        "promptTokenCount": 1000,
+                        "candidatesTokenCount": 200,
+                        "thoughtsTokenCount": 50,
+                        "totalTokenCount": 1250,
+                    },
+                },
+            )
+        if url.endswith("/chat/completions"):
+            return httpx.Response(
+                200,
+                json={
+                    "choices": [{"message": {"content": "OpenAI reply"}}],
+                    "usage": {
+                        "prompt_tokens": 500,
+                        "completion_tokens": 100,
+                        "completion_tokens_details": {"reasoning_tokens": 20},
+                        "total_tokens": 600,
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    gem_cfg = Settings(
+        api_id=1,
+        api_hash="hash",
+        ai_provider="gemini",
+        ai_api_key="gem-key",
+        ai_model="gemini-3.5-flash-lite",
+        ai_fallback_models=("gemini-3.5-flash",),
+    )
+    gem = AIService(gem_cfg, transport=httpx.MockTransport(handler), usage_callback=events.append)
+    try:
+        reply = await gem.complete("hello", scope="group_reply", chat_id=-123)
+        assert reply == "Recovered"
+        assert gem.last_usage is not None
+        assert gem.last_usage.requested_model == "gemini-3.5-flash-lite"
+        assert gem.last_usage.model_used == "gemini-3.5-flash"
+        assert gem.last_usage.fallback_used is True
+        assert gem.last_usage.total_tokens == 1250
+        assert gem.last_usage.thought_tokens == 50
+        assert gem.last_usage.scope == "group_reply"
+        assert gem.last_usage.chat_id == -123
+        assert gem.last_usage.estimated_cost_usd == pytest.approx(
+            (1000 * 0.30 + 250 * 2.50) / 1_000_000.0
+        )
+    finally:
+        await gem.close()
+
+    oai_cfg = Settings(
+        api_id=1,
+        api_hash="hash",
+        ai_provider="openai",
+        ai_api_key="sk-test",
+        ai_model="gpt-4o-mini",
+    )
+    oai = AIService(oai_cfg, transport=httpx.MockTransport(handler), usage_callback=events.append)
+    try:
+        assert await oai.complete("hi", scope="owner_ai") == "OpenAI reply"
+        assert oai.last_usage is not None
+        assert oai.last_usage.fallback_used is False
+        assert oai.last_usage.prompt_tokens == 500
+        assert oai.last_usage.completion_tokens == 100
+        assert oai.last_usage.thought_tokens == 20
+        assert oai.last_usage.estimated_cost_usd is not None
+    finally:
+        await oai.close()
+
+    assert len(events) == 2
+    assert estimate_cost_usd("gemini", "gemini-4-hydrogen", 1000, 500) is None
+    assert estimate_cost_usd("ollama", "llama3.2", 1000, 500) == 0.0
 

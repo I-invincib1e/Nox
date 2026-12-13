@@ -58,6 +58,12 @@ class DecisionTrace:
     tools_used: tuple[str, ...]
     timestamp: str
     action: str = ""
+    model_used: str = ""
+    fallback_used: bool = False
+    signal_tier: str = ""
+    social_state: str = ""
+    addressed_to: str = ""
+    gate_reason: str = ""
 
 
 @dataclass(frozen=True, slots=True)
