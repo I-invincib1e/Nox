@@ -74,4 +74,3 @@ def validate_workspace_path(raw_path: str, workspace_root: Path) -> Path:
     if candidate.name.lower().endswith(_BLOCKED_SUFFIXES):
         raise PermissionDeniedError(f"Access denied to protected file type {candidate.name!r}.")
     return candidate
-

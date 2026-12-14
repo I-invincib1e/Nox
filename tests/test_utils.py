@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
-from datetime import datetime, timezone
 
 from telethon.sessions import StringSession
 from telethon.tl.types import Channel, ChatPhotoEmpty
@@ -66,7 +66,7 @@ async def test_resolve_chat_supports_tme_links_and_dialog_refresh() -> None:
         id=9001,
         title="My Log Channel",
         photo=ChatPhotoEmpty(),
-        date=datetime.now(timezone.utc),
+        date=datetime.now(UTC),
         username="mylogchan",
     )
 

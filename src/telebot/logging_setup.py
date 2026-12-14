@@ -19,6 +19,7 @@ _VALID_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
     re.compile(r"\bsk-[0-9A-Za-z_-]{16,}"),
+    re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}\b"),
     re.compile(r"(?i)\b(bearer\s+)[0-9A-Za-z._-]{12,}"),
     re.compile(r"(?i)(x-goog-api-key['\":=\s]+)[0-9A-Za-z_-]{8,}"),
 )
@@ -27,10 +28,10 @@ _REGISTERED_SECRETS: set[str] = set()
 
 _ANSI_RESET = "\033[0m"
 _ANSI_COLORS = {
-    logging.DEBUG: "\033[36m",     # Cyan
-    logging.INFO: "\033[32m",      # Green
-    logging.WARNING: "\033[33m",   # Yellow
-    logging.ERROR: "\033[31m",     # Red
+    logging.DEBUG: "\033[36m",  # Cyan
+    logging.INFO: "\033[32m",  # Green
+    logging.WARNING: "\033[33m",  # Yellow
+    logging.ERROR: "\033[31m",  # Red
     logging.CRITICAL: "\033[1;31m",
 }
 
@@ -48,6 +49,7 @@ def register_settings_secrets(settings: Settings) -> None:
     """Register credential fields from Settings for redaction."""
     register_secret(settings.api_hash)
     register_secret(settings.ai_api_key)
+    register_secret(settings.bot_token)
     register_secret(settings.session_string)
     register_secret(settings.phone_number)
 
@@ -67,8 +69,9 @@ def redact_secrets(text: str) -> str:
             result = result.replace(secret, "[REDACTED]")
     result = _SECRET_PATTERNS[0].sub("[REDACTED]", result)
     result = _SECRET_PATTERNS[1].sub("[REDACTED]", result)
-    result = _SECRET_PATTERNS[2].sub(r"\1[REDACTED]", result)
+    result = _SECRET_PATTERNS[2].sub("[REDACTED]", result)
     result = _SECRET_PATTERNS[3].sub(r"\1[REDACTED]", result)
+    result = _SECRET_PATTERNS[4].sub(r"\1[REDACTED]", result)
     return result
 
 

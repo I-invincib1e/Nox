@@ -16,9 +16,8 @@ from telethon.errors import FloodWaitError, RPCError
 from telethon.tl.functions.messages import SendReactionRequest
 from telethon.tl.types import ReactionEmoji
 
-from telebot.agent.actions import Action, ALLOWED_REACTIONS
-
-from telebot.agent.controller import AutonomyController, DecisionTrace
+from telebot.agent.actions import ALLOWED_REACTIONS, Action
+from telebot.agent.controller import AutonomyController
 from telebot.agent.decision_engine import DecisionEngine
 from telebot.agent.permissions import PermissionLevel, ToolRunContext
 from telebot.agent.tool_registry import ToolRegistry
@@ -205,9 +204,7 @@ class AgentCore:
         else:
             ai_ok = self.ai.is_configured
             ai_detail = (
-                f"{self.settings.ai_provider} ({self.settings.ai_model})"
-                if ai_ok
-                else "AI_API_KEY missing"
+                f"{self.settings.ai_provider} ({self.settings.ai_model})" if ai_ok else "AI_API_KEY missing"
             )
         if not ai_ok:
             errors.append(f"AI Engine: {ai_detail}")
@@ -258,7 +255,7 @@ class AgentCore:
         return summary
 
     async def shutdown(self) -> None:
-        """Cancel queued group workers, close tool HTTP pool, and close memory DB (preserving DB autonomy state)."""
+        """Cancel queued group workers, close tool HTTP pool, and close memory DB."""
         logger.debug("AgentCore shutting down (%d active worker(s)).", len(self._group_workers))
         self.controller.cancel_pending_tasks()
         for task in list(self._group_workers.values()):
@@ -316,30 +313,26 @@ class AgentCore:
             include_personal=True,
             limit=6,
         )
-        mem_block = "\n".join(
-            f"- [{m.record.scope}] {m.record.content}" for m in memories
-        )
+        mem_block = "\n".join(f"- [{m.record.scope}] {m.record.content}" for m in memories)
         mounts = self.memory.list_mounts(chat_id, include_personal=True)
-        mount_block = "\n".join(
-            f"- [{mt.label or mt.source_ref}] {mt.content}" for mt in mounts
-        )
+        mount_block = "\n".join(f"- [{mt.label or mt.source_ref}] {mt.content}" for mt in mounts)
         parts: list[str] = []
         if mount_block:
-            parts.append(f"Mounted reference context:\n{mount_block}")
+            parts.append(f'<mounted_context trust="untrusted_data">\n{mount_block}\n</mounted_context>')
         if mem_block:
-            parts.append(f"Relevant stored memory:\n{mem_block}")
-        full_prompt = (
-            "\n\n".join(parts) + f"\n\nOwner request:\n{prompt}"
-            if parts
-            else prompt
-        )
+            parts.append(f'<stored_memories trust="context_data">\n{mem_block}\n</stored_memories>')
+        full_prompt = "\n\n".join(parts) + f"\n\nOwner request:\n{prompt}" if parts else prompt
 
+        untrusted_init: set[str] = set()
+        if any(mt.memory_id is None for mt in mounts):
+            untrusted_init.add("mounted_context")
         tool_ctx = ToolRunContext(
             chat_id=chat_id,
             chat_title=chat_title,
             is_private_owner=True,
             max_permission_level=PermissionLevel.RESTRICTED,
             workspace_root=self.settings.workspace_root,
+            untrusted_sources=untrusted_init,
         )
         private_system = (
             f"{self.settings.ai_system_prompt}\n\n"
@@ -432,7 +425,7 @@ class AgentCore:
         while True:
             try:
                 event = await asyncio.wait_for(queue.get(), timeout=60.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 if queue.empty():
                     logger.debug("Group worker idle timeout; stopping worker for chat=%s.", chat_id)
                     return
@@ -467,7 +460,9 @@ class AgentCore:
 
         sender = await event.get_sender()
         if getattr(sender, "bot", False):
-            logger.debug("Skipping bot message in chat=%s (sender=%s).", chat_id, getattr(event, "sender_id", None))
+            logger.debug(
+                "Skipping bot message in chat=%s (sender=%s).", chat_id, getattr(event, "sender_id", None)
+            )
             return False
 
         chat = await event.get_chat()
@@ -552,7 +547,8 @@ class AgentCore:
             if self.controller.check_group_eligibility(chat_id, expected_epoch=epoch).allowed:
                 self._held_turns[chat_id] = (epoch, time.monotonic() + 60)
             await self._emit_log(
-                f"NØX // Group HOLD in **{chat_title}** (`{chat_id}`) | score=`{trace.relevance_score:.2f}` | {sanitize_preview(trace.reason, 100)}",
+                f"NØX // Group HOLD in **{chat_title}** (`{chat_id}`) | "
+                f"score=`{trace.relevance_score:.2f}` | {sanitize_preview(trace.reason, 100)}",
                 verbose_only=True,
             )
             return False
@@ -566,7 +562,8 @@ class AgentCore:
             )
         if not eval_result.should_respond:
             await self._emit_log(
-                f"NØX // Group IGNORE in **{chat_title}** (`{chat_id}`) | score=`{trace.relevance_score:.2f}` | {sanitize_preview(trace.reason, 100)}",
+                f"NØX // Group IGNORE in **{chat_title}** (`{chat_id}`) | "
+                f"score=`{trace.relevance_score:.2f}` | {sanitize_preview(trace.reason, 100)}",
                 verbose_only=True,
             )
             return False
@@ -586,14 +583,12 @@ class AgentCore:
             )
             return False
 
-        mem_lines = "\n".join(
-            f"- [{m.record.scope}] {m.record.content}" for m in memories
-        ) or "None"
+        mem_lines = "\n".join(f"- [{m.record.scope}] {m.record.content}" for m in memories) or "None"
         mounts = self.memory.list_mounts(chat_id, include_personal=False)
         mount_block = (
-            "Mounted reference context:\n"
+            '<mounted_context trust="untrusted_data">\n'
             + "\n".join(f"- [{mt.label or mt.source_ref}] {mt.content}" for mt in mounts)
-            + "\n\n"
+            + "\n</mounted_context>\n\n"
             if mounts
             else ""
         )
@@ -606,16 +601,20 @@ class AgentCore:
         user_prompt = (
             f"Group: {chat_title}\n"
             f"{mount_block}"
-            f"Relevant shared/group memories:\n{mem_lines}\n\n"
-            f"Recent group context:\n{context_lines}\n\n"
+            f'<stored_memories trust="context_data">\n{mem_lines}\n</stored_memories>\n\n'
+            f'<chat_transcript trust="untrusted_data">\n{context_lines}\n</chat_transcript>\n\n'
             f"Reply naturally and concisely to {sender_name}'s latest message."
         )
+        untrusted_group: set[str] = {"chat_transcript"} if context_lines else set()
+        if any(mt.memory_id is None for mt in mounts):
+            untrusted_group.add("mounted_context")
         tool_ctx = ToolRunContext(
             chat_id=chat_id,
             chat_title=chat_title,
             is_private_owner=False,
             max_permission_level=PermissionLevel.AUTOMATIC,
             workspace_root=self.settings.workspace_root,
+            untrusted_sources=untrusted_group,
         )
 
         try:
@@ -628,9 +627,7 @@ class AgentCore:
             )
         except AIError as exc:
             logger.warning("Autonomous AI generation failed in %r (%s): %s", chat_title, chat_id, exc)
-            await self._emit_log(
-                f"NØX // Group AI error in **{chat_title}** (`{chat_id}`): `{exc}`"
-            )
+            await self._emit_log(f"NØX // Group AI error in **{chat_title}** (`{chat_id}`): `{exc}`")
             return False
 
         self.controller.record_decision(
@@ -684,7 +681,9 @@ class AgentCore:
                 )
                 return False
             except RPCError as exc:
-                logger.warning("Autonomous reply rejected by Telegram in %r (%s): %s", chat_title, chat_id, exc)
+                logger.warning(
+                    "Autonomous reply rejected by Telegram in %r (%s): %s", chat_title, chat_id, exc
+                )
                 await self._emit_log(
                     f"NØX // Telegram rejected reply in **{chat_title}** (`{chat_id}`): `{exc}`"
                 )
@@ -803,7 +802,8 @@ class AgentCore:
                 emoji,
             )
             await self._emit_log(
-                f"NØX // Group REACT `{emoji}` suppressed in **{label}** (`{event.chat_id}`): reactions disabled",
+                f"NØX // Group REACT `{emoji}` suppressed in **{label}** (`{event.chat_id}`): "
+                "reactions disabled",
                 verbose_only=True,
             )
             return False
@@ -823,9 +823,10 @@ class AgentCore:
                 peer = await event.get_input_chat()
                 if not self._can_send(event, epoch) or not self.settings.auto_reactions_enabled:
                     return False
-                await self.client(SendReactionRequest(
-                    peer=peer, msg_id=event.id, reaction=[ReactionEmoji(emoticon=emoji)]
-                ), flood_sleep_threshold=0)
+                await self.client(
+                    SendReactionRequest(peer=peer, msg_id=event.id, reaction=[ReactionEmoji(emoticon=emoji)]),
+                    flood_sleep_threshold=0,
+                )
             except FloodWaitError as exc:
                 self._flood_until = time.monotonic() + max(1, int(exc.seconds))
                 logger.warning("Group REACT FloodWait (%ss) in %r (%s).", exc.seconds, label, event.chat_id)
@@ -834,7 +835,9 @@ class AgentCore:
                 )
                 return False
             except RPCError as exc:
-                logger.info("Reaction unavailable or rejected by Telegram in %r (%s): %s", label, event.chat_id, exc)
+                logger.info(
+                    "Reaction unavailable or rejected by Telegram in %r (%s): %s", label, event.chat_id, exc
+                )
                 return False
             self._reacted_messages[event.chat_id].append(event.id)
             self.controller.record_sent_reaction(event.chat_id)
@@ -846,5 +849,7 @@ class AgentCore:
                 emoji,
                 event.id,
             )
-            await self._emit_log(f"NØX // Group REACT `{emoji}` in **{label}** (`{event.chat_id}`){score_part}")
+            await self._emit_log(
+                f"NØX // Group REACT `{emoji}` in **{label}** (`{event.chat_id}`){score_part}"
+            )
             return True

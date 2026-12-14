@@ -1,11 +1,11 @@
-"""Tests for MemoryLifecycleEngine: schema migration, dedup, conflict supersession, decay, consolidation, .sum --save, .mount, and /auto memory."""
+"""Tests for MemoryLifecycleEngine: schema migration, dedup, supersession, decay, .sum --save, and .mount."""
 
 from __future__ import annotations
 
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -65,7 +65,12 @@ class _FakeMsg:
 
 
 class _FakeClient:
-    def __init__(self, me: User, entities: dict[int | str, object], messages: dict[tuple[int, int], _FakeMsg] | None = None) -> None:
+    def __init__(
+        self,
+        me: User,
+        entities: dict[int | str, object],
+        messages: dict[tuple[int, int], _FakeMsg] | None = None,
+    ) -> None:
         self.me = me
         self.entities = entities
         self.messages = messages or {}
@@ -130,7 +135,8 @@ def test_legacy_memory_schema_migrates_in_place(tmp_path: Path) -> None:
         """
     )
     conn.execute(
-        "INSERT INTO memories (scope, content, created_at, updated_at) VALUES ('global', 'Legacy fact', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        "INSERT INTO memories (scope, content, created_at, updated_at) VALUES "
+        "('global', 'Legacy fact', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
     )
     conn.commit()
     conn.close()
@@ -172,10 +178,23 @@ async def test_dedup_conflict_supersession_and_partition_isolation(tmp_path: Pat
                 "reason": "Same deployment day restated.",
             }
         else:
-            payload = {"decision": "DISTINCT", "target_id": None, "merged_content": None, "reason": "Separate"}
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]})
+            payload = {
+                "decision": "DISTINCT",
+                "target_id": None,
+                "merged_content": None,
+                "reason": "Separate",
+            }
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]}
+        )
 
-    cfg = Settings(api_id=1, api_hash="hash", ai_provider="gemini", ai_api_key="gem-key", ai_model="gemini-3.5-flash-lite")
+    cfg = Settings(
+        api_id=1,
+        api_hash="hash",
+        ai_provider="gemini",
+        ai_api_key="gem-key",
+        ai_model="gemini-3.5-flash-lite",
+    )
     ai = AIService(cfg, transport=httpx.MockTransport(handler))
     db = MemoryDatabase(tmp_path / "mem.db")
     mgr = MemoryManager(db, ai=ai, conversations_dir=tmp_path / "convos")
@@ -274,7 +293,7 @@ async def test_temporal_decay_ranking_and_consolidation(tmp_path: Path) -> None:
             compute_embedding=False,
             dedup=False,
         )
-        old_ts = (datetime.now(timezone.utc) - timedelta(days=75)).isoformat()
+        old_ts = (datetime.now(UTC) - timedelta(days=75)).isoformat()
         db.touch_memory(stale.id, created_at=old_ts, updated_at=old_ts, last_accessed_at=old_ts)
 
         fresh = await mgr.save(
@@ -296,7 +315,9 @@ async def test_temporal_decay_ranking_and_consolidation(tmp_path: Path) -> None:
                 scope="group",
                 chat_id=-20,
                 topic="sqlite architecture",
-                content=f"SQLite optimization point {i}: enable WAL mode and busy_timeout setting variant {i}",
+                content=(
+                    f"SQLite optimization point {i}: enable WAL mode and busy_timeout variant {i}"
+                ),
                 compute_embedding=False,
                 dedup=False,
             )
@@ -325,25 +346,70 @@ async def test_sum_save_mount_and_auto_memory_commands(tmp_path: Path) -> None:
         gen_cfg = body.get("generationConfig", {})
         if gen_cfg.get("responseMimeType") == "application/json":
             if "Extract ONLY durable" in str(body.get("systemInstruction", "")):
-                return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps({
-                    "items": [{
-                        "content": "Group standardized on Python 3.12 and Ruff formatting.",
-                        "topic": "tooling standard",
-                        "subject_key": "repo.linter",
-                        "memory_kind": "semantic",
-                        "decay_tier": "durable",
-                        "confidence": 0.85,
-                    }]
-                })}]}}]})
-            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": json.dumps({
-                "action": "REPLY",
-                "signal_tier": "HIGH",
-                "social_state": "direct_invite",
-                "addressed_to": "self",
-                "reason": "Direct question with mounted context.",
-                "style": "technical",
-            })}]}}]})
-        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "Concise summary bullet about Python tooling."}]}}]})
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {
+                                            "text": json.dumps(
+                                                {
+                                                    "items": [
+                                                        {
+                                                            "content": (
+                                "Group standardized on Python 3.12 and Ruff formatting."
+                            ),
+                                                            "topic": "tooling standard",
+                                                            "subject_key": "repo.linter",
+                                                            "memory_kind": "semantic",
+                                                            "decay_tier": "durable",
+                                                            "confidence": 0.85,
+                                                        }
+                                                    ]
+                                                }
+                                            )
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "action": "REPLY",
+                                                "signal_tier": "HIGH",
+                                                "social_state": "direct_invite",
+                                                "addressed_to": "self",
+                                                "reason": "Direct question with mounted context.",
+                                                "style": "technical",
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": "Concise summary bullet about Python tooling."}]}}
+                ]
+            },
+        )
 
     settings = Settings(
         api_id=1,
@@ -357,10 +423,14 @@ async def test_sum_save_mount_and_auto_memory_commands(tmp_path: Path) -> None:
     )
     me = User(id=100, first_name="Owner", username="owner", bot=False)
     alice = User(id=200, first_name="Alice", username="alice", bot=False)
-    group = Chat(id=500, title="Python Devs", photo=None, date=datetime.now(timezone.utc), participants_count=4, version=1)
-    log_chan = Channel(id=999, title="NØX Logs", username=None, photo=None, date=datetime.now(timezone.utc))
+    group = Chat(
+        id=500, title="Python Devs", photo=None, date=datetime.now(UTC), participants_count=4, version=1
+    )
+    log_chan = Channel(id=999, title="NØX Logs", username=None, photo=None, date=datetime.now(UTC))
 
-    log_card = _FakeMsg(id=42, chat_id=-1000000000999, sender_id=100, raw_text="Archived memory: Redis lock TTL is 30s.")
+    log_card = _FakeMsg(
+        id=42, chat_id=-1000000000999, sender_id=100, raw_text="Archived memory: Redis lock TTL is 30s."
+    )
     client = _FakeClient(
         me,
         entities={-1000000000999: log_chan, 100: me, 200: alice, -500: group},
@@ -390,39 +460,93 @@ async def test_sum_save_mount_and_auto_memory_commands(tmp_path: Path) -> None:
 
     try:
         # 1. Seed a chat message then run .sum --save inside group
-        chat_msg = _FakeMsg(id=10, chat_id=-500, sender_id=200, raw_text="We standardized on Python 3.12 and Ruff formatting.", is_group=True, sender=alice, chat=group)
+        chat_msg = _FakeMsg(
+            id=10,
+            chat_id=-500,
+            sender_id=200,
+            raw_text="We standardized on Python 3.12 and Ruff formatting.",
+            is_group=True,
+            sender=alice,
+            chat=group,
+        )
         client.history.append(chat_msg)
 
-        sum_ev = _FakeMsg(id=11, chat_id=-500, sender_id=100, raw_text=".sum 10 --save", out=True, is_group=True, chat=group)
+        sum_ev = _FakeMsg(
+            id=11, chat_id=-500, sender_id=100, raw_text=".sum 10 --save", out=True, is_group=True, chat=group
+        )
         await client.emit(sum_ev)
         assert "Saved memory `#1`" in sum_ev.edited[-1]
         assert any("NØX // MEMORY #1" in txt for _, txt in client.sent)
 
         # 2. Save a personal secret memory (#2) and ensure it CANNOT be mounted in public group
-        p_rec = await agent.memory.save(scope="personal", content="Private secret passphrase", compute_embedding=False, dedup=False)
-        blk_mount = _FakeMsg(id=12, chat_id=-500, sender_id=100, raw_text=f".mount #{p_rec.id}", out=True, is_group=True, chat=group)
+        p_rec = await agent.memory.save(
+            scope="personal", content="Private secret passphrase", compute_embedding=False, dedup=False
+        )
+        blk_mount = _FakeMsg(
+            id=12,
+            chat_id=-500,
+            sender_id=100,
+            raw_text=f".mount #{p_rec.id}",
+            out=True,
+            is_group=True,
+            chat=group,
+        )
         await client.emit(blk_mount)
         assert "Blocked: cannot mount a `personal` memory" in blk_mount.edited[-1]
 
         # 3. Mount log-channel card via t.me/c/ link inside control chat & verify /ai receives it
-        ok_mount = _FakeMsg(id=13, chat_id=100, sender_id=100, raw_text=".mount https://t.me/c/999/42", out=True, is_private=True, chat=me)
+        ok_mount = _FakeMsg(
+            id=13,
+            chat_id=100,
+            sender_id=100,
+            raw_text=".mount https://t.me/c/999/42",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(ok_mount)
         assert "Mounted Telegram message" in ok_mount.edited[-1]
 
-        ai_ev = _FakeMsg(id=14, chat_id=100, sender_id=100, raw_text="/ai what TTL is set?", out=True, is_private=True, chat=me)
+        ai_ev = _FakeMsg(
+            id=14,
+            chat_id=100,
+            sender_id=100,
+            raw_text="/ai what TTL is set?",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(ai_ev)
         assert any("Redis lock TTL is 30s" in p for p in captured_prompts)
 
-        clr_mount = _FakeMsg(id=15, chat_id=100, sender_id=100, raw_text=".mount clear", out=True, is_private=True, chat=me)
+        clr_mount = _FakeMsg(
+            id=15, chat_id=100, sender_id=100, raw_text=".mount clear", out=True, is_private=True, chat=me
+        )
         await client.emit(clr_mount)
         assert "Unmounted `1`" in clr_mount.edited[-1]
 
         # 4. Control-chat /auto memory status, digest, consolidate, history
-        status_ev = _FakeMsg(id=16, chat_id=100, sender_id=100, raw_text="/auto memory status", out=True, is_private=True, chat=me)
+        status_ev = _FakeMsg(
+            id=16,
+            chat_id=100,
+            sender_id=100,
+            raw_text="/auto memory status",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(status_ev)
         assert "Lifecycle:" in status_ev.edited[-1]
 
-        con_ev = _FakeMsg(id=17, chat_id=100, sender_id=100, raw_text="/auto memory consolidate", out=True, is_private=True, chat=me)
+        con_ev = _FakeMsg(
+            id=17,
+            chat_id=100,
+            sender_id=100,
+            raw_text="/auto memory consolidate",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(con_ev)
         assert "Memory Consolidated" in con_ev.edited[-1]
     finally:

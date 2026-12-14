@@ -1,8 +1,8 @@
-import asyncio
 from types import SimpleNamespace
-import pytest
+
 from telethon.tl.functions.messages import EditMessageRequest
 from telethon.tl.types import MessageEntityPre
+
 from telebot.utils.animation import AnimationPacer, demo_frames, radar_frames
 from telebot.utils.telegram_animation import play_terminal
 
@@ -15,10 +15,13 @@ class Flood(Exception):
 async def test_pacing_and_frame_cap():
     now = [0.0]
     edits = []
+
     async def sleep(delay):
         now[0] += delay
+
     async def edit(text):
         edits.append((now[0], text))
+
     pacer = AnimationPacer(0.1, clock=lambda: now[0], sleep=sleep)
     assert await pacer.play(tuple(map(str, range(8))), edit, flood_error=Flood)
     assert edits == [(0, "0"), (2, "1"), (4, "2"), (6, "3"), (8, "4")]
@@ -26,9 +29,11 @@ async def test_pacing_and_frame_cap():
 
 async def test_flood_stops_and_blocks_next_animation():
     calls = []
+
     async def edit(text):
         calls.append(text)
         raise Flood(30)
+
     pacer = AnimationPacer(clock=lambda: 0.0)
     assert not await pacer.play(("one", "two"), edit, flood_error=Flood)
     assert pacer.next_edit == 30
@@ -38,8 +43,10 @@ async def test_flood_stops_and_blocks_next_animation():
 
 async def test_no_concurrent_animation():
     pacer = AnimationPacer()
+
     async def edit(text):
         assert not await pacer.play(("other",), edit, flood_error=Flood)
+
     assert await pacer.play(("one",), edit, flood_error=Flood)
 
 

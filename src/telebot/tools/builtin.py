@@ -95,7 +95,7 @@ def _resolve_public_ips(host: str, port: int) -> list[str]:
         except OSError as exc:
             raise PermissionDeniedError(f"DNS resolution failed for host {cleaned!r}.") from exc
         if not infos:
-            raise PermissionDeniedError(f"No IP addresses resolved for host {cleaned!r}.")
+            raise PermissionDeniedError(f"No IP addresses resolved for host {cleaned!r}.") from None
         resolved: list[str] = []
         for info in infos:
             raw_addr = str(info[4][0]).split("%", 1)[0]
@@ -145,7 +145,7 @@ def _parse_and_pin_public_url(raw_url: str) -> tuple[str, str, dict[str, str], d
             "",
         )
     )
-    headers = {"Host": host_header}
+    headers = {"Host": host_header, "Connection": "close"}
     extensions: dict[str, Any] = {}
     if parsed.scheme == "https":
         try:
@@ -193,15 +193,11 @@ async def _fetch_public_url(
             continue
 
         if len(resp.content) > _MAX_HTTP_RESPONSE_BYTES:
-            raise ToolExecutionError(
-                f"Remote response exceeds {_MAX_HTTP_RESPONSE_BYTES} byte limit."
-            )
+            raise ToolExecutionError(f"Remote response exceeds {_MAX_HTTP_RESPONSE_BYTES} byte limit.")
         try:
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            raise ToolExecutionError(
-                f"HTTP request failed with status {exc.response.status_code}."
-            ) from exc
+            raise ToolExecutionError(f"HTTP request failed with status {exc.response.status_code}.") from exc
         return resp
 
     raise PermissionDeniedError(f"Exceeded max redirect hops ({max_redirects}).")
@@ -245,7 +241,7 @@ def register_builtin_tools(
         headers={"User-Agent": "TelebotAgent/0.1"},
     )
     # Attach reference for optional cleanup
-    setattr(registry, "_http_client", shared_http if owns_http else None)
+    registry._http_client = shared_http if owns_http else None
 
     async def tool_memory_search(args: dict[str, Any], ctx: ToolRunContext) -> str:
         query = args["query"]
@@ -262,23 +258,22 @@ def register_builtin_tools(
         for item in hits:
             r = item.record
             lines.append(
-                f"#{r.id} [{r.scope} | conf={r.confidence:.2f} | x{r.reinforce_count} | src={r.source_title or r.source_chat_id}] {r.content}"
+                f"#{r.id} [{r.scope} | conf={r.confidence:.2f} | x{r.reinforce_count} | "
+                f"src={r.source_title or r.source_chat_id}] {r.content}"
             )
         return "\n".join(lines)
 
     async def tool_memory_save(args: dict[str, Any], ctx: ToolRunContext) -> str:
         if (
-            ctx.untrusted_sources & {"webpage_reader", "web_search"}
+            ctx.untrusted_sources & {"webpage_reader", "web_search", "mounted_context"}
             and "memory_save" not in ctx.approved_tools
         ):
             raise PermissionDeniedError(
-                "Blocked memory_save in the same turn after reading untrusted web content."
+                "Blocked memory_save in the same turn after reading untrusted web or mounted content."
             )
         write_count = ctx.write_counts.get("memory_save", 0)
         if write_count >= _MAX_MEMORY_SAVES_PER_TURN:
-            raise ToolExecutionError(
-                f"Per-turn memory_save limit ({_MAX_MEMORY_SAVES_PER_TURN}) reached."
-            )
+            raise ToolExecutionError(f"Per-turn memory_save limit ({_MAX_MEMORY_SAVES_PER_TURN}) reached.")
 
         default_scope = "personal" if ctx.is_private_owner else "group"
         raw_scope = str(args.get("scope") or "").strip().lower()
@@ -300,14 +295,10 @@ def register_builtin_tools(
         if not cleaned_content:
             raise ToolExecutionError("Memory content cannot be empty.")
         if len(cleaned_content) > _MAX_MEMORY_CONTENT_CHARS:
-            raise ToolExecutionError(
-                f"Memory content exceeds {_MAX_MEMORY_CONTENT_CHARS} character limit."
-            )
+            raise ToolExecutionError(f"Memory content exceeds {_MAX_MEMORY_CONTENT_CHARS} character limit.")
         cleaned_topic = str(args.get("topic", "")).strip()
         if len(cleaned_topic) > _MAX_MEMORY_TOPIC_CHARS:
-            raise ToolExecutionError(
-                f"Memory topic exceeds {_MAX_MEMORY_TOPIC_CHARS} character limit."
-            )
+            raise ToolExecutionError(f"Memory topic exceeds {_MAX_MEMORY_TOPIC_CHARS} character limit.")
 
         confidence = 0.85 if ctx.is_private_owner else 0.65
         res = await memory.save_with_lifecycle(
@@ -328,7 +319,10 @@ def register_builtin_tools(
             return f"Ignored candidate memory ({res.reason})."
         rec = res.record
         if res.action == "reinforced":
-            return f"Reinforced memory #{rec.id} in scope '{rec.scope}' (x{rec.reinforce_count}, conf={rec.confidence:.2f})."
+            return (
+                f"Reinforced memory #{rec.id} in scope '{rec.scope}' "
+                f"(x{rec.reinforce_count}, conf={rec.confidence:.2f})."
+            )
         if res.action == "superseded":
             old_str = ", ".join(f"#{i}" for i in res.affected_ids)
             return f"Saved memory #{rec.id} in scope '{rec.scope}' (superseded {old_str})."
@@ -372,17 +366,15 @@ def register_builtin_tools(
 
     async def tool_note_writer(args: dict[str, Any], ctx: ToolRunContext) -> str:
         if (
-            ctx.untrusted_sources & {"webpage_reader", "web_search"}
+            ctx.untrusted_sources & {"webpage_reader", "web_search", "mounted_context"}
             and "note_writer" not in ctx.approved_tools
         ):
             raise PermissionDeniedError(
-                "Blocked note_writer in the same turn after reading untrusted web content."
+                "Blocked note_writer in the same turn after reading untrusted web or mounted content."
             )
         write_count = ctx.write_counts.get("note_writer", 0)
         if write_count >= _MAX_NOTE_WRITES_PER_TURN:
-            raise ToolExecutionError(
-                f"Per-turn note_writer limit ({_MAX_NOTE_WRITES_PER_TURN}) reached."
-            )
+            raise ToolExecutionError(f"Per-turn note_writer limit ({_MAX_NOTE_WRITES_PER_TURN}) reached.")
 
         raw_name = Path(args["filename"]).name.strip()
         if not raw_name or raw_name in {".", ".."}:
@@ -404,9 +396,7 @@ def register_builtin_tools(
         existing_bytes = target.stat().st_size if needs_sep else 0
         added_bytes = len(content.encode("utf-8")) + (1 if needs_sep else 0)
         if existing_bytes + added_bytes > _MAX_NOTE_FILE_BYTES:
-            raise ToolExecutionError(
-                f"Note file would exceed {_MAX_NOTE_FILE_BYTES} byte cap."
-            )
+            raise ToolExecutionError(f"Note file would exceed {_MAX_NOTE_FILE_BYTES} byte cap.")
 
         with target.open(mode, encoding="utf-8") as fh:
             if needs_sep:
@@ -437,8 +427,9 @@ def register_builtin_tools(
         ToolSpec(
             name="memory_save",
             description=(
-                "Save or update a durable fact in scoped memory (deduplicates and supersedes conflicts). "
-                "Defaults to 'personal' in private mode or 'group' in groups; 'global' requires confirm_global=true."
+                "Save or update a durable fact in scoped memory (dedups and supersedes conflicts). "
+                "Defaults to 'personal' in private mode or 'group' in groups; "
+                "'global' requires confirm_global=true."
             ),
             input_schema={
                 "type": "object",
@@ -523,4 +514,3 @@ def register_builtin_tools(
             handler=tool_note_writer,
         )
     )
-

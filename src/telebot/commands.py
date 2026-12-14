@@ -7,7 +7,7 @@ import logging
 import time
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from telethon.errors import FloodWaitError
@@ -16,8 +16,8 @@ from telebot.config import Settings
 from telebot.logging_setup import redact_secrets, sanitize_preview
 from telebot.services.ai import AIService
 from telebot.storage import Storage
-from telebot.utils.telegram import edit_or_reply, split_message
 from telebot.utils.animation import AnimationPacer
+from telebot.utils.telegram import edit_or_reply, split_message
 
 logger = logging.getLogger(__name__)
 
@@ -81,9 +81,7 @@ class CommandRegistry:
     def list_commands(self) -> list[CommandSpec]:
         return sorted(self._commands.values(), key=lambda c: (c.category.lower(), c.name))
 
-    def parse(
-        self, text: str | None, prefixes: str | Sequence[str]
-    ) -> tuple[CommandSpec, str] | None:
+    def parse(self, text: str | None, prefixes: str | Sequence[str]) -> tuple[CommandSpec, str] | None:
         """Parse command text like '.ping fast' or '/boot' into (CommandSpec, args_str)."""
         if not text:
             return None
@@ -115,19 +113,37 @@ class CommandRegistry:
         strict_owner_only: bool = False,
         authenticated_owner_id: int | None = None,
         log_chat_id: int | None = None,
+        bot_mode: bool = False,
     ) -> bool:
-        """Authenticate the running account (including owned channel posts) or a DM operator.
-
-        owner_only is retained for plugin compatibility. Both trusted identities
-        may administer NØX; no incoming group message can execute a command.
-        """
+        """Authenticate the running userbot, an operator in Bot mode, or an authorized DM/logc operator."""
         if authenticated_owner_id is None:
             return False
         sender_id = getattr(event, "sender_id", None)
         chat_id = getattr(event, "chat_id", None)
-        is_group_or_channel = bool(
-            getattr(event, "is_channel", False) or getattr(event, "is_group", False)
-        )
+        is_group_or_channel = bool(getattr(event, "is_channel", False) or getattr(event, "is_group", False))
+        if getattr(getattr(event, "message", event), "fwd_from", None):
+            fwd_blocked = True
+        else:
+            fwd_blocked = False
+
+        if bot_mode:
+            if getattr(event, "out", False) or sender_id == authenticated_owner_id:
+                return False
+            if fwd_blocked:
+                return False
+            if sender_id is not None and sender_id in owner_ids:
+                return True
+            return (
+                log_chat_id is not None
+                and chat_id == log_chat_id
+                and is_group_or_channel
+                and sender_id in (None, chat_id)
+                and (
+                    getattr(event, "chat", None) is None
+                    or getattr(getattr(event, "chat", None), "creator", False)
+                )
+            )
+
         if getattr(event, "out", False):
             if sender_id == authenticated_owner_id:
                 return True
@@ -138,7 +154,7 @@ class CommandRegistry:
             log_chat_id is not None
             and chat_id == log_chat_id
             and is_group_or_channel
-            and not getattr(getattr(event, "message", event), "fwd_from", None)
+            and not fwd_blocked
             and sender_id in (None, chat_id, authenticated_owner_id)
         ):
             chat = getattr(event, "chat", None)
@@ -160,6 +176,7 @@ class CommandRegistry:
         authenticated_owner_id: int | None,
         *,
         log_chat_id: int | None = None,
+        bot_mode: bool = False,
     ) -> bool:
         """Restrict confidential output to Saved Messages, operator DM, or configured log channel."""
         if not CommandRegistry.is_authorized(
@@ -167,13 +184,20 @@ class CommandRegistry:
             owner_ids,
             authenticated_owner_id=authenticated_owner_id,
             log_chat_id=log_chat_id,
+            bot_mode=bot_mode,
         ):
             return False
         chat_id = getattr(event, "chat_id", None)
         if log_chat_id is not None and chat_id == log_chat_id:
             return True
-        if not getattr(event, "is_private", False) or getattr(event, "is_group", False) or getattr(event, "is_channel", False):
+        if (
+            not getattr(event, "is_private", False)
+            or getattr(event, "is_group", False)
+            or getattr(event, "is_channel", False)
+        ):
             return False
+        if bot_mode:
+            return chat_id in owner_ids
         return chat_id == authenticated_owner_id or chat_id in owner_ids
 
     async def dispatch(self, ctx: BotContext, event: Any) -> bool:
@@ -190,6 +214,7 @@ class CommandRegistry:
             strict_owner_only=spec.owner_only,
             authenticated_owner_id=ctx.owner_id,
             log_chat_id=log_chat_id,
+            bot_mode=ctx.is_bot,
         )
         if not authorized and spec.name == "logc" and ctx.owner_id is not None:
             is_group_or_channel = bool(
@@ -246,7 +271,8 @@ class CommandRegistry:
                 elapsed_ms,
             )
             await ctx.emit_log(
-                f"NØX // CMD `{ctx.settings.command_prefix}{spec.name}` | chat=`{chat_id}` | `{elapsed_ms:.0f}ms`",
+                f"NØX // CMD `{ctx.settings.command_prefix}{spec.name}` | "
+                f"chat=`{chat_id}` | `{elapsed_ms:.0f}ms`",
                 source_chat_id=chat_id,
                 verbose_only=True,
             )
@@ -280,8 +306,9 @@ class BotContext:
     storage: Storage
     registry: CommandRegistry
     ai: AIService
-    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     owner_id: int | None = None
+    is_bot: bool = False
     agent: Any = None
     boot_handler: Callable[[], Awaitable[dict[str, Any]]] | None = None
     loaded_plugins: list[str] = field(default_factory=list)
@@ -338,6 +365,7 @@ class BotContext:
             self.settings.owner_ids,
             self.owner_id,
             log_chat_id=self.get_log_chat_id(),
+            bot_mode=self.is_bot,
         )
 
     def is_log_channel_verbose(self) -> bool:
@@ -382,9 +410,10 @@ class BotContext:
                         raise
             return True
         except FloodWaitError as exc:
-            logger.warning("Skipped log channel emit due to FloodWait (%ss) for chat %s.", exc.seconds, log_chat_id)
+            logger.warning(
+                "Skipped log channel emit due to FloodWait (%ss) for chat %s.", exc.seconds, log_chat_id
+            )
             return False
         except Exception as exc:
             logger.warning("Failed sending log message to %s: %s", log_chat_id, exc)
             return False
-

@@ -17,8 +17,15 @@ def test_legacy_boolean():
 
 
 def test_fail_closed():
-    for value in (None, [], {}, {"action": []}, {"action": "SEND_DM"},
-                  {"action": "REACT"}, {"action": "REACT", "reaction": []},
-                  {"action": "REACT", "reaction": "🤬"},
-                  {"action": "IGNORE", "should_respond": True}):
+    for value in (
+        None,
+        [],
+        {},
+        {"action": []},
+        {"action": "SEND_DM"},
+        {"action": "REACT"},
+        {"action": "REACT", "reaction": []},
+        {"action": "REACT", "reaction": "🤬"},
+        {"action": "IGNORE", "should_respond": True},
+    ):
         assert parse_action(value) == ActionProposal(Action.IGNORE)

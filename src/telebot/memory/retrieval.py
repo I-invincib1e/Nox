@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Sequence
+from datetime import UTC, datetime
 
 from telebot.memory.database import MemoryDatabase, MemoryRecord
 from telebot.services.ai import AIService
@@ -21,7 +21,7 @@ def _tokenize(text: str) -> set[str]:
 def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = sum(x * y for x, y in zip(a, b))
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
     norm_a = math.sqrt(sum(x * x for x in a))
     norm_b = math.sqrt(sum(y * y for y in b))
     if norm_a == 0.0 or norm_b == 0.0:
@@ -31,12 +31,12 @@ def _cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
 
 def effective_recency(rec: MemoryRecord, *, now: datetime | None = None) -> float:
     """Compute bounded exponential temporal decay moderated by reinforcement stability."""
-    current = now or datetime.now(timezone.utc)
+    current = now or datetime.now(UTC)
     ts_raw = rec.last_accessed_at or rec.updated_at or rec.created_at
     try:
         ts = datetime.fromisoformat(ts_raw)
         if ts.tzinfo is None:
-            ts = ts.replace(tzinfo=timezone.utc)
+            ts = ts.replace(tzinfo=UTC)
     except ValueError:
         return 1.0
     age_days = max(0.0, (current - ts).total_seconds() / 86400.0)
@@ -89,7 +89,7 @@ class MemoryRetriever:
         if not candidates:
             return []
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         query_tokens = _tokenize(query)
         query_emb: list[float] | None = None
         if self._ai is not None and any(rec.embedding for rec in candidates):
@@ -100,11 +100,7 @@ class MemoryRetriever:
             if rec.status != "active":
                 continue
             lexical = self._lexical_score(query, query_tokens, rec)
-            semantic = (
-                _cosine_similarity(query_emb, rec.embedding)
-                if (query_emb and rec.embedding)
-                else 0.0
-            )
+            semantic = _cosine_similarity(query_emb, rec.embedding) if (query_emb and rec.embedding) else 0.0
             recency = effective_recency(rec, now=now)
             if query.strip():
                 if lexical == 0.0 and semantic < 0.25:
@@ -148,4 +144,3 @@ class MemoryRetriever:
             return exact_boost
         overlap = len(query_tokens & rec_tokens) / len(query_tokens)
         return min(1.0, overlap * 0.75 + exact_boost)
-

@@ -6,9 +6,9 @@ import base64
 import json
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 import httpx
 
@@ -144,11 +144,7 @@ def _extract_openai_usage(data: dict[str, Any]) -> tuple[int, int, int, int]:
     prompt_t = _safe_nonneg_int(usage.get("prompt_tokens"))
     comp_t = _safe_nonneg_int(usage.get("completion_tokens"))
     details = usage.get("completion_tokens_details")
-    thought_t = (
-        _safe_nonneg_int(details.get("reasoning_tokens"))
-        if isinstance(details, dict)
-        else 0
-    )
+    thought_t = _safe_nonneg_int(details.get("reasoning_tokens")) if isinstance(details, dict) else 0
     total_t = _safe_nonneg_int(usage.get("total_tokens")) or (prompt_t + comp_t)
     return prompt_t, comp_t, thought_t, total_t
 
@@ -206,10 +202,7 @@ class AIService:
             return True
         if self._settings.ai_provider == "ollama":
             return True
-        return (
-            self._settings.ai_provider == "openai"
-            and "api.openai.com" not in self._settings.ai_base_url
-        )
+        return self._settings.ai_provider == "openai" and "api.openai.com" not in self._settings.ai_base_url
 
     async def close(self) -> None:
         """Close the owned HTTP client."""
@@ -331,19 +324,13 @@ class AIService:
     ) -> str:
         """Generate a completion using primary model with automatic fallback on transient errors."""
         if not self.is_configured:
-            raise AIError(
-                f"AI_API_KEY is not configured for provider {self._settings.ai_provider!r}."
-            )
+            raise AIError(f"AI_API_KEY is not configured for provider {self._settings.ai_provider!r}.")
 
         sys_text = system_prompt if system_prompt is not None else self._settings.ai_system_prompt
         tokens = max_tokens or self._settings.ai_max_tokens
         temp = self._settings.ai_temperature if temperature is None else temperature
 
-        primary = (
-            resolve_model_name(model, self._settings.ai_provider)
-            if model
-            else self._settings.ai_model
-        )
+        primary = resolve_model_name(model, self._settings.ai_provider) if model else self._settings.ai_model
         candidates = [primary]
         if not model:
             for fb in self._settings.ai_fallback_models:
@@ -355,7 +342,8 @@ class AIService:
         for idx, candidate in enumerate(candidates):
             t0 = time.perf_counter()
             logger.debug(
-                "AI completion start | provider=%s | model=%s | prompt_chars=%d | history=%d | attachments=%d | json=%s",
+                "AI completion start | provider=%s | model=%s | prompt_chars=%d | "
+                "history=%d | attachments=%d | json=%s",
                 self._settings.ai_provider,
                 candidate,
                 len(prompt),
@@ -418,7 +406,8 @@ class AIService:
                 self._emit_usage(usage_rec)
                 cost_str = f"${cost_usd:.6f}" if cost_usd is not None else "n/a"
                 logger.info(
-                    "AI completion ok | provider=%s | model=%s | fallback=%s | tokens=%d (in=%d, out=%d, think=%d) | cost=%s | elapsed=%.0fms",
+                    "AI completion ok | provider=%s | model=%s | fallback=%s | "
+                    "tokens=%d (in=%d, out=%d, think=%d) | cost=%s | elapsed=%.0fms",
                     self._settings.ai_provider,
                     candidate,
                     idx > 0,
@@ -455,7 +444,8 @@ class AIService:
                         )
                     )
                     logger.error(
-                        "AI completion failed | provider=%s | model=%s | status=%s | retryable=%s | elapsed=%.0fms | err=%s",
+                        "AI completion failed | provider=%s | model=%s | status=%s | "
+                        "retryable=%s | elapsed=%.0fms | err=%s",
                         self._settings.ai_provider,
                         candidate,
                         exc.status_code,
@@ -698,10 +688,7 @@ class AIService:
         if system_prompt:
             payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
-        url = (
-            f"{self._settings.ai_base_url}/models/"
-            f"{model}:generateContent"
-        )
+        url = f"{self._settings.ai_base_url}/models/{model}:generateContent"
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": self._settings.ai_api_key,
@@ -710,9 +697,7 @@ class AIService:
 
         try:
             parts = data["candidates"][0]["content"]["parts"]  # type: ignore[index]
-            text = "".join(
-                part.get("text", "") for part in parts if isinstance(part, dict)
-            )
+            text = "".join(part.get("text", "") for part in parts if isinstance(part, dict))
         except (KeyError, IndexError, TypeError) as exc:
             raise AIError("Unexpected Gemini response format.") from exc
 

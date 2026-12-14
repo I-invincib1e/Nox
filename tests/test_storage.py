@@ -77,4 +77,3 @@ def test_autoreply_rule_preserves_flags(tmp_path: Path) -> None:
         assert turned_on.system_prompt == "Be brief."
     finally:
         store.close()
-

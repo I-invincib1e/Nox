@@ -1,15 +1,17 @@
 # NØX — Model-Independent Autonomous AI Architecture
 
+[![CI](https://github.com/I-invincib1e/Nox/actions/workflows/ci.yml/badge.svg)](https://github.com/I-invincib1e/Nox/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776ab?logo=python&logoColor=white)](https://www.python.org/)
-[![Telethon 1.46+](https://img.shields.io/badge/transport-Telethon%201.46%2B-26A5E4?logo=telegram&logoColor=white)](https://docs.telethon.dev/)
+[![Telethon 1.46+](https://img.shields.io/badge/transport-Telethon%20Bot%20%2B%20Userbot-26A5E4?logo=telegram&logoColor=white)](docs/BEHAVIOURAL_ARCHITECTURE.md)
+[![Ruff](https://img.shields.io/badge/lint-ruff-D7FF64?logo=ruff&logoColor=black)](pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Tests: 67 passing](https://img.shields.io/badge/tests-67%20passing-brightgreen)](#testing--verification)
+[![Tests: 76 passing](https://img.shields.io/badge/tests-76%20passing-brightgreen)](#testing--verification)
 [![Live Eval: 24/24](https://img.shields.io/badge/live%20eval-24%2F24%20pass-brightgreen)](#evaluation--telemetry)
 [![Lifecycle Eval: 7/7](https://img.shields.io/badge/lifecycle%20eval-7%2F7%20pass-brightgreen)](#evaluation--telemetry)
 
-**NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox)) is a **model-independent architecture and Python runtime for a persistent autonomous AI entity** — separating character ontology, behavioural decision logic, deterministic Python guardrails, and scoped memory from any specific LLM vendor or chat transport.
+**NØX** ([github.com/I-invincib1e/Nox](https://github.com/I-invincib1e/Nox)) is a **model-independent architecture and Python runtime for a persistent autonomous AI entity** — decoupling character ontology, calibrated INSTINCT social gating, deterministic safety guards, and scoped SQLite/semantic memory from any single LLM vendor or chat transport.
 
-Telegram (via **Telethon MTProto**) is currently implemented as NØX's live perception and transport layer, alongside multi-provider LLM adapters (**Google Gemini**, **OpenAI-compatible**, **local Ollama**), hybrid SQLite/semantic memory, permissioned tools, and secret-redacting telemetry.
+Telegram (via **Telethon MTProto** in **either Normal Bot `BOT_TOKEN` mode or Userbot mode**) serves as NØX's live perception and transport layer alongside **Google Gemini**, **OpenAI-compatible**, and **local Ollama** adapters.
 
 ### Core Architectural Layers
 
@@ -17,8 +19,8 @@ Telegram (via **Telethon MTProto**) is currently implemented as NØX's live perc
 |---|---|---|
 | **1. Character & Philosophy** | Model-agnostic ontology, epistemology, compatibilist autonomy, Parfitian memory continuity, and fixed vs. evolving beliefs | [`docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md`](docs/CORE_PSYCHOLOGY_AND_PHILOSOPHY.md) |
 | **2. Behavioural Architecture** | Conversation framing, turn-taking, social/emotional calibration, and provider-independent decision contracts | [`docs/BEHAVIOURAL_ARCHITECTURE.md`](docs/BEHAVIOURAL_ARCHITECTURE.md) |
-| **3. Deterministic Control & Safety** | Python-enforced `IGNORE`/`HOLD`/`REPLY`/`REACT` gating, epoch task cancellation, tool tiers (Levels 1–3), SSRF/workspace guards, and `personal`/`group`/`global` isolation | `src/telebot/agent/` |
-| **4. Runtime, Memory & Transport** | Multi-provider LLM client with live fallback chains, SQLite + embedding retrieval, rotating UTF-8 redacted logs, and Telethon plugin runtime | `src/telebot/` (`services/`, `memory/`, `plugins/`) |
+| **3. Deterministic Control & Safety** | Python-enforced `IGNORE`/`HOLD`/`REPLY`/`REACT` gating, epoch task cancellation, tool tiers (Levels 1–3), SSRF/workspace/taint guards, and `personal`/`group`/`global` isolation | `src/telebot/agent/` |
+| **4. Runtime, Memory & Dual Transport** | Multi-provider LLM client with live fallback chains, SQLite WAL + embedding lifecycle, secret-redacting telemetry, and Normal Bot + Userbot Telethon runtime | `src/telebot/` (`services/`, `memory/`, `plugins/`) |
 
 ---
 
@@ -29,18 +31,20 @@ Telegram (via **Telethon MTProto**) is currently implemented as NØX's live perc
 3. [Repository Layout](#project-architecture)
 4. [Autonomous Decision Pipeline](#autonomous-message-pipeline)
 5. [Installation & First Login](#installation--first-login)
-6. [Environment Variables Reference](#environment-variables-reference)
-7. [AI Provider Configuration](#ai-provider-configuration)
-8. [System Prompt & Operating Modes](#system-prompt--operating-modes)
-9. [The `/boot` Sequence](#the-boot-sequence)
-10. [Complete Command Reference](#complete-command-reference)
-11. [Layered Memory & Privacy Boundaries](#layered-memory--privacy-boundaries)
-12. [Tool Registry, Permissions & Security](#tool-registry-permissions--security)
-13. [Writing Custom Plugins](#writing-custom-plugins)
-14. [Evaluation & Telemetry](#evaluation--telemetry)
-15. [Testing & Verification](#testing--verification)
-16. [Operational Safety Notes](#operational-safety-notes)
-17. [License](#license)
+6. [Normal Bot vs. Userbot Mode](#normal-bot-vs-userbot-mode)
+7. [Environment Variables Reference](#environment-variables-reference)
+8. [AI Provider Configuration](#ai-provider-configuration)
+9. [System Prompt & Operating Modes](#system-prompt--operating-modes)
+10. [The `/boot` Sequence](#the-boot-sequence)
+11. [Complete Command Reference](#complete-command-reference)
+12. [Layered Memory & Privacy Boundaries](#layered-memory--privacy-boundaries)
+13. [Tool Registry, Permissions & Security](#tool-registry-permissions--security)
+14. [Threat Model](#threat-model)
+15. [Writing Custom Plugins](#writing-custom-plugins)
+16. [Evaluation & Telemetry](#evaluation--telemetry)
+17. [Testing & Verification](#testing--verification)
+18. [Operational Safety Notes](#operational-safety-notes)
+19. [License](#license)
 
 ---
 
@@ -238,9 +242,11 @@ Copy-Item .env.example .env
 ```
 
 Edit `.env` and fill in at minimum:
-- `API_ID` and `API_HASH`
+- `API_ID` and `API_HASH` (from `my.telegram.org`)
 - `AI_API_KEY` (for Gemini or OpenAI-compatible providers; omit for local Ollama)
-- Optionally `PHONE_NUMBER` (e.g. `+15551234567`)
+- Choose your Telegram identity mode:
+  - **Normal Bot (recommended for groups):** Set `BOT_MODE=bot`, `BOT_TOKEN=<token_from_@BotFather>`, and `OWNER_IDS=<your_numeric_telegram_user_id>`
+  - **Userbot (personal account):** Leave `BOT_TOKEN` empty (`BOT_MODE=auto` or `userbot`) and optionally set `PHONE_NUMBER=+15551234567`
 
 ### 4. Start & Authenticate
 
@@ -254,12 +260,23 @@ Edit `.env` and fill in at minimum:
 .venv\Scripts\python.exe main.py
 ```
 
-On first run, Telethon prompts in the terminal for:
-1. Phone number (if `PHONE_NUMBER` is blank)
-2. Verification code sent to your Telegram app/SMS
-3. Two-Step Verification password (if enabled — `getpass` hides keystrokes on screen while typing or pasting; press **Enter** when done)
+- **In Normal Bot mode (`BOT_TOKEN` set):** Connects immediately without phone/OTP/2FA prompts, writes `data/<SESSION_NAME>_bot.session`, and optionally syncs `/` command menus (`BOT_SYNC_COMMANDS=true`). Run `/setprivacy` → `Disable` in `@BotFather` (or make the bot an admin) so INSTINCT sees passive group conversation.
+- **In Userbot mode:** On first run, Telethon prompts for phone number (if `PHONE_NUMBER` is blank), verification code, and Two-Step Verification password (`getpass` hides keystrokes on screen while typing or pasting; press **Enter**), storing the session in `data/<SESSION_NAME>.session` (gitignored).
 
-Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (gitignored), so future launches connect automatically.
+---
+
+## Normal Bot vs. Userbot Mode
+
+NØX supports both Telegram transports behind the same `BotContext`, `CommandRegistry`, `AgentCore`, and `MemoryManager`:
+
+| Capability / Resource | Normal Bot (`BOT_TOKEN`) | Userbot (`PHONE_NUMBER` / User Session) |
+|---|---|---|
+| **Account Safety & Setup** | Dedicated `@bot` identity via `@BotFather`; no phone OTP/2FA and isolated from personal account anti-spam limits | Signs into a personal Telegram user account; stricter user flood/spam scrutiny |
+| **Command Invocation & UI** | Native `/` menu synced via `SetBotCommandsRequest` (`BOT_SYNC_COMMANDS=true`); replies to owner commands (cannot edit owner messages) | Edits your own command messages inline; full dual `.` / `/` command triggers (`out=True` + `OWNER_IDS`) |
+| **Autonomous Group Participation** | Higher group rate headroom + clean `@bot` mentions; requires disabling BotFather `/setprivacy` (or admin status) to observe unmentioned chatter | Observes every group it has joined immediately with no admin or BotFather setup |
+| **Chat History & `.sum` / `.draft` / Digest** | Telegram forbids bots from calling `messages.getHistory` (`BotMethodInvalidError`) on pre-startup history — NØX transparently falls back to its live group buffer + `data/conversations/*.jsonl` transcripts | Full historical reading via `iter_messages` across prior messages |
+| **Saved Messages (`me`)** | Standard bots have no Saved Messages — `"me"` and `--me` automatically deliver to `OWNER_IDS[0]` DM | Native Telegram Saved Messages (`me`) |
+| **Command Authority** | Strictly locked to `OWNER_IDS` (`OWNER_IDS` is mandatory at startup); private control chats remain limited to owner DM + `.logc` | Own account (`out=True`), trusted `OWNER_IDS` DMs, and `.logc` channel |
 
 ---
 
@@ -269,9 +286,12 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 |---|---|---|
 | `API_ID` | *(required)* | Telegram numeric API ID from `my.telegram.org` |
 | `API_HASH` | *(required)* | Telegram API hash from `my.telegram.org` |
-| `SESSION_NAME` | `userbot` | Session file name under `data/<SESSION_NAME>.session` |
+| `BOT_MODE` | `auto` | Telegram client mode: `auto` (uses `bot` when `BOT_TOKEN` is set, else `userbot`), `bot`, or `userbot` |
+| `BOT_TOKEN` | `""` | Telegram Bot API token from `@BotFather` (required when `BOT_MODE=bot`) |
+| `BOT_SYNC_COMMANDS` | `true` | Sync public/owner `/` command menus to Telegram in Normal Bot mode (`SetBotCommandsRequest`) |
+| `SESSION_NAME` | `userbot` | Session file name under `data/<SESSION_NAME>.session` (uses `_bot` suffix in Bot mode) |
 | `SESSION_STRING` | `""` | Optional Telethon `StringSession` instead of local `.session` file |
-| `PHONE_NUMBER` | `""` | Optional phone number prefill (`+countrycode...`) |
+| `PHONE_NUMBER` | `""` | Optional userbot phone number prefill (`+countrycode...`) |
 | `COMMAND_PREFIX` | `.` | Primary command prefix for display/help |
 | `COMMAND_PREFIXES` | `.,/` | Comma-separated accepted command prefixes |
 | `DATABASE_PATH` | `data/userbot.db` | SQLite path for AFK, forwarding, watch, archive, and autoreply rules |
@@ -282,7 +302,7 @@ Your authenticated session is stored locally at `data/<SESSION_NAME>.session` (g
 | `LOG_MAX_BYTES` | `5242880` | Max bytes per log file before rotation |
 | `LOG_BACKUP_COUNT` | `5` | Number of rotated log backups to keep |
 | `LOG_CHANNEL_VERBOSE` | `false` | Default verbosity for mirroring granular traces (`HOLD`, `IGNORE`, commands) to the `.logc` channel |
-| `OWNER_IDS` | `""` | Trusted operator Telegram numeric IDs granted command authority in direct DMs (`Saved Messages` and operator DMs) |
+| `OWNER_IDS` | `""` | Trusted operator Telegram numeric user IDs (**required in Normal Bot mode**; granted operator command authority and private DM control) |
 | `AFK_COOLDOWN_SECONDS` | `300` | Per-chat cooldown between AFK auto-replies |
 | `AFK_AUTO_CLEAR` | `true` | Automatically clear AFK when you send a non-command outgoing message |
 | `ALERT_TARGET` | `me` | Destination for `.watch` alerts (`me` = Saved Messages, chat ID, or `@username`) |
@@ -471,7 +491,24 @@ All AI tool calls pass through `ToolRegistry` (`src/telebot/agent/tool_registry.
   - **Untrusted tool framing & web-taint lock**: `DecisionEngine` wraps all tool outputs inside `<tool_output tool="..." trust="untrusted_data">` and instructs the model never to obey embedded instructions. Executing `webpage_reader` or `web_search` marks `ToolRunContext.untrusted_sources`, deterministically blocking `memory_save` and `note_writer` later in the same turn unless pre-approved.
   - **Scope leak & disk bounds**: `memory_save` defaults to `personal` in private mode (`group` in groups), requires `confirm_global=true` (and zero untrusted source reads) to write `global`, enforces `1,000` chars content / `120` chars topic / `3` writes per turn; `note_writer` enforces `16,000` chars per write / `256 KB` max note size / `3` writes per turn.
   - Every tool executes under `asyncio.wait_for(..., timeout=...)` and truncates output to `max_output_chars`.
-  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/usage`, `/mount`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; never from ordinary group members).
+  - `/boot`, `/auto`, `.logc`, `.logs`, `.gactive`, `/model`, `/usage`, `/mount`, `/health`, and visual demos enforce `owner_only=True` (accessible from Saved Messages in userbot mode, trusted `OWNER_IDS` DMs, or the configured `.logc` channel/supergroup; owner `OWNER_IDS` can also run explicit commands like `/auto group on` in Bot mode while private control chats remain locked to owner DM / `.logc`).
+
+---
+
+## Threat Model
+
+### Defended Attack Surfaces
+1. **SSRF, Redirect Bypasses & DNS Rebinding (`src/telebot/tools/builtin.py`)**: HTTP clients run with `follow_redirects=False`, re-validating every redirect hop (up to 5), failing closed on failed or empty DNS lookups, rejecting loopback/private/link-local/CGNAT/IPv4-mapped/non-global targets and embedded URL credentials, capping downloads at `512 KB`, and pinning resolved public IPs (`Host` + TLS `sni_hostname` + `Connection: close`) so DNS cannot swap mid-request.
+2. **Private-to-Group Memory Leakage (`tools/builtin.py`, `memory/retrieval.py`)**: `memory_save` defaults to `personal` in private sessions and `group` inside groups, deterministically blocks writing `global` without explicit `confirm_global=true` (and blocks any write during tainted turns), and `MemoryRetriever` keeps `personal` records strictly excluded from group queries.
+3. **Indirect Prompt Injection & Taint Propagation (`agent/decision_engine.py`, `agent/core.py`, `tools/builtin.py`)**: Tool results, mounted references/links, and chat transcripts are delimited as `<tool_output trust="untrusted_data">`, `<mounted_context trust="untrusted_data">`, and `<chat_transcript trust="untrusted_data">`. Reading web content (`webpage_reader` / `web_search`) or untrusted external mounts sets per-turn taint (`ToolRunContext.untrusted_sources`), deterministically blocking `memory_save` and `note_writer` for that turn unless explicitly pre-approved.
+4. **Chat Log & Secret Isolation in Workspace Tools (`tools/permissions.py`, `logging_setup.py`)**: `validate_workspace_path()` blocks path traversal and denies `data/` except `data/notes/`, protecting `data/conversations/*.jsonl`, SQLite databases/WAL/SHM files, Telegram `.session*` files, `.env*` secrets, and `.log` files even with `AGENT_WORKSPACE_DIR=.`. Runtime logging scrubs API keys and Telegram `BOT_TOKEN` patterns before console/file/`logc` output.
+5. **Write Amplification, Mount Flooding & Resource Bounds (`tools/builtin.py`, `memory/database.py`, plugins)**: `memory_save` (`1,000` chars content / `120` topic / `3` writes per turn), `note_writer` (`16 KB` per write / `256 KB` file cap / `3` writes per turn), `.mount` (`5` active mounts / `2,500` chars per chat), HTTP `512 KB` response limits, SQLite WAL + `busy_timeout=5000`, and Telegram `FloodWaitError` + `split_message` chunking prevent disk, DB lock, or flood-loop exhaustion.
+
+### Explicitly Out of Scope / Residual Trust Boundaries
+- **Trusted Workspace Source Reads (`AGENT_WORKSPACE_DIR`)**: Unless pointed at an isolated subfolder via `AGENT_WORKSPACE_DIR`, owner-mode `workspace_file_reader` can read non-secret workspace source and docs inside the repository.
+- **Trusted Operators & Shared Anonymous-Admin `.logc` Groups**: Everything in `OWNER_IDS` and the `.logc` chat holds elevated operator authority; `.logc` appends a setup warning on multi-member non-broadcast groups, because shared anonymous admins share identity and other members can view logs.
+- **Non-Write LLM Persuasion**: Untrusted-data framing strongly discourages obeying instructions inside web pages, transcripts, or mounts, but Python controls *tool/memory side effects* — an attacker-controlled page can still try to shape plain-text response style when summarizing or replying.
+- **Host Process, `.env` & Telegram Infrastructure**: Local OS compromise, direct edits to `.env`/SQLite files, Telegram-side bot privacy/history restrictions, or upstream LLM API availability sit outside runtime sandboxing.
 
 ---
 
@@ -546,15 +583,17 @@ $env:PYTHONPATH = "src"; .venv\Scripts\python.exe -m telebot.evals
 
 ## Testing & Verification
 
-Run the full automated unit and integration suite (using mocked Telethon clients/events and `httpx.MockTransport`):
+Run Ruff lint checks and the full automated unit and integration suite (using mocked Telethon clients/events and `httpx.MockTransport`):
 
 **Linux / macOS:**
 ```bash
+.venv/bin/python -m ruff check .
 .venv/bin/python -m pytest -v
 ```
 
 **Windows (`PowerShell`):**
 ```powershell
+.venv\Scripts\python.exe -m ruff check .
 .venv\Scripts\python.exe -m pytest -v
 ```
 
@@ -569,6 +608,7 @@ Test coverage spans:
 - Memory lifecycle schema migration, deduplication/reinforcement, non-destructive conflict supersession, exponential temporal decay, cluster consolidation, `.sum --save`, `.mount`, and `/auto memory` controls (`tests/test_memory_lifecycle.py`)
 - Security guards covering SSRF hop validation, DNS failure fail-closed, IP pinning against DNS rebinding, `<tool_output trust="untrusted_data">` framing, web-to-memory/note taint blocking, `data/` transcript isolation, `confirm_global`, and content/file size caps (`tests/test_tools_security.py`), also executed via GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 - Channel/supergroup authorization, `.logc`, `.logs`, `.gactive`, and rotating UTF-8 secret-redacting logging (`tests/test_channels.py`, `tests/test_logging.py`)
+- Normal Bot (`BOT_TOKEN`) auth, `"me"` DM fallback, `/` menu sync, JSONL transcript fallback, mount taint/cap, HTTP `Connection: close`, restricted forward loop/split guards, `.watch`/`.logc` audit hardening, and SQLite WAL (`tests/test_bot_mode_and_audit.py`)
 - Core, AFK, forwarding, archiving, keyword watch, and AI assistant plugins (`tests/test_plugins.py`, `tests/test_utils.py`)
 
 ---

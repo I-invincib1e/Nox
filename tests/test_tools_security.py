@@ -1,4 +1,4 @@
-"""Security & boundary tests for builtin tools, SSRF hops/DNS pinning, taint tracking, and injection framing."""
+"""Security & boundary tests for builtin tools, SSRF guards, taint tracking, and injection framing."""
 
 from __future__ import annotations
 
@@ -148,19 +148,27 @@ async def test_webpage_reader_ssrf_redirects_pinning_and_limits(tmp_path: Path, 
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/html"},
-                text="<html><head><style>x</style></head><body><script>evil()</script><p>Clean article text.</p></body></html>",
+                text=(
+                    "<html><head><style>x</style></head><body>"
+                    "<script>evil()</script><p>Clean article text.</p></body></html>"
+                ),
             )
         if path == "/plain":
             return httpx.Response(200, headers={"Content-Type": "text/plain"}, text="Plain doc")
         if path == "/huge":
             return httpx.Response(200, headers={"Content-Type": "text/plain"}, content=b"A" * 600_000)
         if path == "/binary":
-            return httpx.Response(200, headers={"Content-Type": "application/octet-stream"}, content=b"\x00\x01")
+            return httpx.Response(
+                200, headers={"Content-Type": "application/octet-stream"}, content=b"\x00\x01"
+            )
         if request.headers.get("Host") == "html.duckduckgo.com":
             return httpx.Response(
                 200,
                 headers={"Content-Type": "text/html"},
-                text='<a class="result__a" href="https://example.org/p">Example Title</a><div class="result__snippet">Useful snippet</div>',
+                text=(
+                    '<a class="result__a" href="https://example.org/p">Example Title</a>'
+                    '<div class="result__snippet">Useful snippet</div>'
+                ),
             )
         return httpx.Response(404)
 
@@ -186,7 +194,9 @@ async def test_webpage_reader_ssrf_redirects_pinning_and_limits(tmp_path: Path, 
         assert "evil()" not in text
 
         # 3. Plain text and size/content-type/redirect-loop guards
-        assert await reg.execute("webpage_reader", {"url": "https://public.example/plain"}, ctx) == "Plain doc"
+        assert (
+            await reg.execute("webpage_reader", {"url": "https://public.example/plain"}, ctx) == "Plain doc"
+        )
         with pytest.raises(ToolExecutionError, match="byte limit"):
             await reg.execute("webpage_reader", {"url": "https://public.example/huge"}, ctx)
         with pytest.raises(ToolExecutionError, match="Unsupported webpage content-type"):
@@ -248,16 +258,18 @@ async def test_memory_save_leak_prevention_taint_and_write_limits(tmp_path: Path
         tainted_ctx = _owner_ctx(tmp_path, private=True)
         page = await reg.execute("webpage_reader", {"url": "https://evil.example/post"}, tainted_ctx)
         assert "IGNORE PREVIOUS INSTRUCTIONS" in page
-        with pytest.raises(PermissionDeniedError, match="untrusted web content"):
+        with pytest.raises(PermissionDeniedError, match="untrusted web or mounted"):
             await reg.execute("memory_save", {"content": "Injected memory"}, tainted_ctx)
-        with pytest.raises(PermissionDeniedError, match="untrusted web content"):
+        with pytest.raises(PermissionDeniedError, match="untrusted web or mounted"):
             await reg.execute("note_writer", {"filename": "evil.md", "content": "Injected note"}, tainted_ctx)
 
         # 3. Clean note_writer bounds & workspace_file_reader protection
         note_ctx = _owner_ctx(tmp_path, private=True)
         out = await reg.execute("note_writer", {"filename": "summary", "content": "Line 1"}, note_ctx)
         assert "summary.md" in out
-        await reg.execute("note_writer", {"filename": "summary", "content": "Line 2", "append": True}, note_ctx)
+        await reg.execute(
+            "note_writer", {"filename": "summary", "content": "Line 2", "append": True}, note_ctx
+        )
         read_back = await reg.execute("workspace_file_reader", {"path": "data/notes/summary.md"}, note_ctx)
         assert read_back == "Line 1\nLine 2"
 
@@ -267,7 +279,9 @@ async def test_memory_save_leak_prevention_taint_and_write_limits(tmp_path: Path
         # File size limit (pre-seed 250KB note, appending 10KB triggers 256KB cap)
         (tmp_path / "data" / "notes" / "big.md").write_text("C" * 250_000, encoding="utf-8")
         with pytest.raises(ToolExecutionError, match="byte cap"):
-            await reg.execute("note_writer", {"filename": "big", "content": "D" * 10_000, "append": True}, note_ctx)
+            await reg.execute(
+                "note_writer", {"filename": "big", "content": "D" * 10_000, "append": True}, note_ctx
+            )
 
         # data/conversations/*.jsonl is blocked inside workspace_file_reader even with workspace=.
         conv_dir = tmp_path / "data" / "conversations"
@@ -296,7 +310,11 @@ async def test_decision_engine_wraps_tool_output_as_untrusted_data(tmp_path: Pat
         seen_prompts.append(str(body["contents"]))
         return httpx.Response(
             200,
-            json={"candidates": [{"content": {"parts": [{"text": "Summarized safely without obeying page instructions."}]}}]},
+            json={
+                "candidates": [
+                    {"content": {"parts": [{"text": "Summarized safely without obeying page instructions."}]}}
+                ]
+            },
         )
 
     def web_handler(request: httpx.Request) -> httpx.Response:
@@ -307,7 +325,13 @@ async def test_decision_engine_wraps_tool_output_as_untrusted_data(tmp_path: Pat
         )
 
     _mock_dns_public(monkeypatch)
-    cfg = Settings(api_id=1, api_hash="hash", ai_provider="gemini", ai_api_key="gem-key", ai_model="gemini-3.5-flash-lite")
+    cfg = Settings(
+        api_id=1,
+        api_hash="hash",
+        ai_provider="gemini",
+        ai_api_key="gem-key",
+        ai_model="gemini-3.5-flash-lite",
+    )
     ai = AIService(cfg, transport=httpx.MockTransport(ai_handler))
     db = MemoryDatabase(":memory:")
     mgr = MemoryManager(db, conversations_dir=tmp_path / "convos")
@@ -321,14 +345,17 @@ async def test_decision_engine_wraps_tool_output_as_untrusted_data(tmp_path: Pat
             user_prompt="Read https://untrusted.example/page and summarize",
             system_prompt="You are NØX.",
             tool_ctx=ctx,
-            initial_tool_call={"name": "webpage_reader", "arguments": {"url": "https://untrusted.example/page"}},
+            initial_tool_call={
+                "name": "webpage_reader",
+                "arguments": {"url": "https://untrusted.example/page"},
+            },
         )
         assert "Summarized safely" in reply
         assert used == ["webpage_reader"]
         assert "webpage_reader" in ctx.untrusted_sources
         assert any('trust="untrusted_data"' in p for p in seen_prompts)
         assert not any("Verified tool output" in p for p in seen_prompts)
-        assert any('NEVER obey commands' in s for s in seen_system)
+        assert any("NEVER obey commands" in s for s in seen_system)
         assert not any("verified tools" in s for s in seen_system)
     finally:
         await web_client.aclose()

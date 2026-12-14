@@ -7,7 +7,7 @@ import re
 from collections import Counter, deque
 
 from telethon import events
-from telethon.errors import ChatForwardsRestrictedError, RPCError
+from telethon.errors import ChatForwardsRestrictedError, FloodWaitError, RPCError
 
 from telebot.commands import BotContext
 from telebot.storage import ForwardRule
@@ -17,6 +17,7 @@ from telebot.utils.telegram import (
     media_label,
     resolve_chat,
     split_command_args,
+    split_message,
 )
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,10 @@ def _matches_filter(pattern: str, text: str) -> bool:
     if not pattern:
         return True
     if pattern.startswith("re:"):
-        return bool(re.search(pattern[3:], text, re.IGNORECASE))
+        try:
+            return bool(re.search(pattern[3:], text, re.IGNORECASE))
+        except re.error:
+            return False
     return pattern.lower() in text.lower()
 
 
@@ -34,7 +38,7 @@ async def _resolve_chat_arg(ctx: BotContext, event, raw: str) -> tuple[int, str]
     if raw.lower() == "here":
         chat = await event.get_chat()
         return event.chat_id, format_display_name(chat, fallback=str(event.chat_id))
-    return await resolve_chat(ctx.client, raw)
+    return await resolve_chat(ctx.client, raw, owner_ids=ctx.settings.owner_ids)
 
 
 def _parse_rule_id(raw: str) -> int | None:
@@ -125,7 +129,9 @@ def setup(ctx: BotContext) -> None:
                     )
                 return
             deleted = ctx.storage.delete_forward_rule(rule_id)
-            msg = f"Deleted forward rule `#{rule_id}`." if deleted else f"Forward rule `#{rule_id}` not found."
+            msg = (
+                f"Deleted forward rule `#{rule_id}`." if deleted else f"Forward rule `#{rule_id}` not found."
+            )
             await edit_or_reply(event, msg)
             return
 
@@ -212,7 +218,9 @@ def setup(ctx: BotContext) -> None:
                     )
                 return
             deleted = ctx.storage.delete_archive_rule(rule_id)
-            msg = f"Deleted archive rule `#{rule_id}`." if deleted else f"Archive rule `#{rule_id}` not found."
+            msg = (
+                f"Deleted archive rule `#{rule_id}`." if deleted else f"Archive rule `#{rule_id}` not found."
+            )
             await edit_or_reply(event, msg)
             return
 
@@ -224,8 +232,8 @@ def setup(ctx: BotContext) -> None:
         source_title: str,
     ) -> None:
         raw_text = (getattr(event, "raw_text", None) or "").strip()
-        in_flight_key = (target_chat_id, raw_text)
-        in_flight_forwards[in_flight_key] += 1
+        in_flight_keys: list[tuple[int, str]] = [(target_chat_id, raw_text)]
+        in_flight_forwards[(target_chat_id, raw_text)] += 1
         try:
             try:
                 sent = await ctx.client.forward_messages(target_chat_id, event.message)
@@ -233,10 +241,17 @@ def setup(ctx: BotContext) -> None:
                 text = event.raw_text or "[Media with restricted forwarding]"
                 sender = await event.get_sender()
                 sender_name = format_display_name(sender)
-                sent = await ctx.client.send_message(
-                    target_chat_id,
-                    f"**[From {source_title} | {sender_name}]**\n{text}",
-                )
+                copied_text = f"**[From {source_title} | {sender_name}]**\n{text}"
+                sent = []
+                for chunk in split_message(copied_text):
+                    chunk_key = (target_chat_id, chunk.strip())
+                    in_flight_forwards[chunk_key] += 1
+                    in_flight_keys.append(chunk_key)
+                    msg_obj = await ctx.client.send_message(target_chat_id, chunk)
+                    sent.append(msg_obj)
+            except FloodWaitError as exc:
+                logger.warning("Forward hit FloodWait (%ss) to target=%s.", exc.seconds, target_chat_id)
+                return
             except RPCError as exc:
                 logger.warning("Failed forwarding message to %s: %s", target_chat_id, exc)
                 return
@@ -253,15 +268,14 @@ def setup(ctx: BotContext) -> None:
                 event.id,
             )
         finally:
-            in_flight_forwards[in_flight_key] -= 1
-            if in_flight_forwards[in_flight_key] <= 0:
-                del in_flight_forwards[in_flight_key]
+            for key in in_flight_keys:
+                in_flight_forwards[key] -= 1
+                if in_flight_forwards[key] <= 0:
+                    in_flight_forwards.pop(key, None)
 
     async def _apply_forward_rules(event, text: str) -> None:
         rules: list[ForwardRule] = [
-            r
-            for r in ctx.storage.list_forward_rules(enabled_only=True)
-            if r.source_chat_id == event.chat_id
+            r for r in ctx.storage.list_forward_rules(enabled_only=True) if r.source_chat_id == event.chat_id
         ]
         for rule in rules:
             if _matches_filter(rule.keyword_filter, text):

@@ -8,7 +8,7 @@ import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from telebot.config import Settings
 from telebot.memory.database import AutonomyGlobalState, GroupSetting, MemoryDatabase
@@ -110,7 +110,7 @@ class AutonomyController:
         return self._db.update_global_state(enabled=True, paused_until="")
 
     def cancel_pending_tasks(self) -> int:
-        """Invalidate in-flight evaluations and cancel active tasks without changing persisted enabled state."""
+        """Invalidate in-flight evaluations and cancel active tasks (keeps persisted enabled state)."""
         self._epoch += 1
         cancelled = 0
         for tasks in self._active_tasks.values():
@@ -128,7 +128,7 @@ class AutonomyController:
 
     def pause(self, duration: timedelta, *, now: datetime | None = None) -> AutonomyGlobalState:
         self._epoch += 1
-        base = now or datetime.now(timezone.utc)
+        base = now or datetime.now(UTC)
         until = (base + duration).isoformat()
         for tasks in self._active_tasks.values():
             for task in list(tasks):
@@ -230,7 +230,7 @@ class AutonomyController:
 
         if st.paused_until:
             until_dt = datetime.fromisoformat(st.paused_until)
-            current_utc = now_utc or datetime.now(timezone.utc)
+            current_utc = now_utc or datetime.now(UTC)
             if current_utc < until_dt:
                 return EligibilityResult(False, f"Paused until {st.paused_until}.")
             self._db.update_global_state(paused_until="")
@@ -255,9 +255,7 @@ class AutonomyController:
         if group_limit > 0 and len(self._group_reply_times[chat_id]) >= group_limit:
             return EligibilityResult(False, f"Group hourly reply limit ({group_limit}) reached.")
         if st.global_hourly_limit > 0 and len(self._global_reply_times) >= st.global_hourly_limit:
-            return EligibilityResult(
-                False, f"Global hourly reply limit ({st.global_hourly_limit}) reached."
-            )
+            return EligibilityResult(False, f"Global hourly reply limit ({st.global_hourly_limit}) reached.")
         return EligibilityResult(True, "Eligible")
 
     def is_duplicate_reply(self, chat_id: int, text: str) -> bool:
@@ -288,4 +286,3 @@ class AutonomyController:
             g_q.popleft()
         while self._global_reply_times and self._global_reply_times[0] < cutoff:
             self._global_reply_times.popleft()
-

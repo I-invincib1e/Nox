@@ -6,12 +6,12 @@ import json
 import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +134,9 @@ class MemoryDatabase:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        if str(db_path) != ":memory:":
+            self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -240,10 +243,7 @@ class MemoryDatabase:
             )
 
     def _ensure_memory_lifecycle_columns(self) -> None:
-        existing = {
-            str(row["name"])
-            for row in self._conn.execute("PRAGMA table_info(memories)").fetchall()
-        }
+        existing = {str(row["name"]) for row in self._conn.execute("PRAGMA table_info(memories)").fetchall()}
         migrations = (
             ("memory_kind", "TEXT NOT NULL DEFAULT 'semantic'"),
             ("status", "TEXT NOT NULL DEFAULT 'active'"),
@@ -379,11 +379,15 @@ class MemoryDatabase:
         next_content = content.strip() if content and content.strip() else existing.content
         next_topic = topic.strip() if topic and topic.strip() else existing.topic
         next_subject = (
-            subject_key.strip()[:120]
-            if subject_key and subject_key.strip()
-            else existing.subject_key
+            subject_key.strip()[:120] if subject_key and subject_key.strip() else existing.subject_key
         )
-        next_emb = json.dumps(embedding) if embedding else json.dumps(list(existing.embedding)) if existing.embedding else ""
+        next_emb = (
+            json.dumps(embedding)
+            if embedding
+            else json.dumps(list(existing.embedding))
+            if existing.embedding
+            else ""
+        )
         with self._conn:
             self._conn.execute(
                 """
@@ -427,7 +431,8 @@ class MemoryDatabase:
         placeholders = ", ".join("?" for _ in ids)
         with self._conn:
             cur = self._conn.execute(
-                f"UPDATE memories SET status = ?, superseded_by = ?, updated_at = ? WHERE id IN ({placeholders})",
+                f"UPDATE memories SET status = ?, superseded_by = ?, updated_at = ? "
+                f"WHERE id IN ({placeholders})",
                 [status, superseded_by, now, *ids],
             )
         return cur.rowcount
@@ -486,9 +491,7 @@ class MemoryDatabase:
 
     def lifecycle_stats(self) -> dict[str, int]:
         stats = {"active": 0, "superseded": 0, "consolidated": 0, "archived": 0, "mounted": 0}
-        rows = self._conn.execute(
-            "SELECT status, COUNT(*) AS cnt FROM memories GROUP BY status"
-        ).fetchall()
+        rows = self._conn.execute("SELECT status, COUNT(*) AS cnt FROM memories GROUP BY status").fetchall()
         for row in rows:
             stats[str(row["status"])] = int(row["cnt"])
         m_row = self._conn.execute("SELECT COUNT(*) AS cnt FROM mounted_contexts").fetchone()
@@ -513,30 +516,57 @@ class MemoryDatabase:
         label: str = "",
         scope: str = "mounted",
         memory_id: int | None = None,
+        max_mounts_per_chat: int = 5,
     ) -> MountedContext:
+        existing = self._conn.execute(
+            "SELECT COUNT(*) AS cnt FROM mounted_contexts WHERE chat_id = ?",
+            (chat_id,),
+        ).fetchone()
+        if existing and int(existing["cnt"]) >= max_mounts_per_chat:
+            raise ValueError(
+                f"Mount limit ({max_mounts_per_chat} per chat) reached; run `.mount clear` first."
+            )
         now = _utc_now_iso()
         with self._conn:
             cur = self._conn.execute(
                 """
-                INSERT INTO mounted_contexts (chat_id, source_ref, label, content, scope, memory_id, created_at)
+                INSERT INTO mounted_contexts
+                    (chat_id, source_ref, label, content, scope, memory_id, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (chat_id, source_ref.strip()[:240], label.strip()[:120], content.strip()[:4000], scope, memory_id, now),
+                (
+                    chat_id,
+                    source_ref.strip()[:240],
+                    label.strip()[:120],
+                    content.strip()[:2500],
+                    scope,
+                    memory_id,
+                    now,
+                ),
             )
         row = self._conn.execute("SELECT * FROM mounted_contexts WHERE id = ?", (cur.lastrowid,)).fetchone()
         return self._row_to_mount(row)
 
-    def list_mounts(self, chat_id: int, *, include_personal: bool = False) -> list[MountedContext]:
+    def list_mounts(
+        self,
+        chat_id: int,
+        *,
+        include_personal: bool = False,
+        limit: int = 5,
+    ) -> list[MountedContext]:
+        lim = max(1, min(10, int(limit)))
         if include_personal:
             rows = self._conn.execute(
-                "SELECT * FROM mounted_contexts WHERE chat_id = ? ORDER BY id ASC",
-                (chat_id,),
+                "SELECT * FROM mounted_contexts WHERE chat_id = ? ORDER BY id DESC LIMIT ?",
+                (chat_id, lim),
             ).fetchall()
         else:
             rows = self._conn.execute(
-                "SELECT * FROM mounted_contexts WHERE chat_id = ? AND scope != 'personal' ORDER BY id ASC",
-                (chat_id,),
+                "SELECT * FROM mounted_contexts WHERE chat_id = ? AND scope != 'personal' "
+                "ORDER BY id DESC LIMIT ?",
+                (chat_id, lim),
             ).fetchall()
+        rows.reverse()
         return [self._row_to_mount(r) for r in rows]
 
     def clear_mounts(self, chat_id: int, *, mount_id: int | None = None) -> int:
@@ -642,9 +672,7 @@ class MemoryDatabase:
                     cur.paused_until if paused_until is None else paused_until,
                     cur.quiet_start if quiet_start is None else quiet_start,
                     cur.quiet_end if quiet_end is None else quiet_end,
-                    cur.default_hourly_limit
-                    if default_hourly_limit is None
-                    else default_hourly_limit,
+                    cur.default_hourly_limit if default_hourly_limit is None else default_hourly_limit,
                     cur.global_hourly_limit if global_hourly_limit is None else global_hourly_limit,
                     now,
                 ),
@@ -654,9 +682,7 @@ class MemoryDatabase:
     # -- Group Settings -------------------------------------------------------
 
     def get_group_setting(self, chat_id: int) -> GroupSetting | None:
-        row = self._conn.execute(
-            "SELECT * FROM group_settings WHERE chat_id = ?", (chat_id,)
-        ).fetchone()
+        row = self._conn.execute("SELECT * FROM group_settings WHERE chat_id = ?", (chat_id,)).fetchone()
         return self._row_to_group(row) if row else None
 
     def upsert_group_setting(
@@ -671,17 +697,11 @@ class MemoryDatabase:
     ) -> GroupSetting:
         existing = self.get_group_setting(chat_id)
         now = _utc_now_iso()
-        next_title = (
-            title
-            if title is not None
-            else (existing.title if existing else str(chat_id))
-        )
-        next_enabled = (
-            bool(enabled) if enabled is not None else (existing.enabled if existing else False)
-        )
+        next_title = title if title is not None else (existing.title if existing else str(chat_id))
+        next_enabled = bool(enabled) if enabled is not None else (existing.enabled if existing else False)
         next_muted = bool(muted) if muted is not None else (existing.muted if existing else False)
-        next_limit = hourly_limit if hourly_limit is not None else (
-            existing.hourly_limit if existing else None
+        next_limit = (
+            hourly_limit if hourly_limit is not None else (existing.hourly_limit if existing else None)
         )
         next_style = style if style is not None else (existing.style if existing else "adaptive")
         with self._conn:
@@ -796,7 +816,8 @@ class MemoryDatabase:
                 COALESCE(SUM(thought_tokens), 0) AS thought_tokens,
                 COALESCE(SUM(total_tokens), 0) AS total_tokens,
                 COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS cost_usd,
-                COALESCE(SUM(CASE WHEN success = 1 AND estimated_cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+                COALESCE(SUM(CASE WHEN success = 1 AND estimated_cost_usd IS NULL THEN 1 ELSE 0 END), 0)
+                    AS unpriced_calls,
                 COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
             FROM ai_usage_logs
             {where_clause}
@@ -815,7 +836,8 @@ class MemoryDatabase:
                 COALESCE(SUM(thought_tokens), 0) AS thought_tokens,
                 COALESCE(SUM(total_tokens), 0) AS total_tokens,
                 COALESCE(SUM(COALESCE(estimated_cost_usd, 0.0)), 0.0) AS cost_usd,
-                COALESCE(SUM(CASE WHEN success = 1 AND estimated_cost_usd IS NULL THEN 1 ELSE 0 END), 0) AS unpriced_calls,
+                COALESCE(SUM(CASE WHEN success = 1 AND estimated_cost_usd IS NULL THEN 1 ELSE 0 END), 0)
+                    AS unpriced_calls,
                 COALESCE(AVG(latency_ms), 0.0) AS avg_latency_ms
             FROM ai_usage_logs
             {where_clause}
@@ -882,4 +904,3 @@ class MemoryDatabase:
         with self._conn:
             cur = self._conn.execute("DELETE FROM ai_usage_logs")
             return cur.rowcount
-

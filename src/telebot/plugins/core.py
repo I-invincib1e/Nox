@@ -5,7 +5,7 @@ from __future__ import annotations
 import platform
 import time
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import telethon
 
@@ -51,7 +51,7 @@ def setup(ctx: BotContext) -> None:
         usage=f"{prefix}alive",
     )
     async def cmd_alive(ctx: BotContext, event, args: str) -> None:
-        uptime = _format_duration((datetime.now(timezone.utc) - ctx.started_at).total_seconds())
+        uptime = _format_duration((datetime.now(UTC) - ctx.started_at).total_seconds())
         afk = ctx.storage.get_afk()
         fwd_count = len(ctx.storage.list_forward_rules(enabled_only=True))
         watch_count = len(ctx.storage.list_watch_rules(enabled_only=True))
@@ -62,11 +62,13 @@ def setup(ctx: BotContext) -> None:
             else "not configured"
         )
 
+        banner = "**NØX Bot is online**" if ctx.is_bot else "**NØX Userbot is online**"
         lines = [
-            "**Telebot Userbot is online**",
+            banner,
             f"- **Uptime:** `{uptime}`",
             f"- **Python:** `{platform.python_version()}` | **Telethon:** `{telethon.__version__}`",
-            f"- **Plugins loaded:** `{len(ctx.loaded_plugins)}` ({len(ctx.registry.list_commands())} commands)",
+            f"- **Plugins loaded:** `{len(ctx.loaded_plugins)}` "
+            f"({len(ctx.registry.list_commands())} commands)",
             f"- **AFK:** `{'on' if afk.enabled else 'off'}`",
             f"- **Active rules:** forward=`{fwd_count}`, watch=`{watch_count}`, archive=`{archive_count}`",
             f"- **AI:** {ai_status}",
@@ -135,4 +137,3 @@ def setup(ctx: BotContext) -> None:
                     f"**Replied Message:** `{replied.id}` | **Sender:** {sender_name} (`{replied.sender_id}`)"
                 )
         await edit_or_reply(event, "\n".join(lines))
-

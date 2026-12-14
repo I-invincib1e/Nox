@@ -2,19 +2,24 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from telebot.commands import BotContext
 from telebot.logging_setup import get_runtime_log_level
-from telebot.utils.telegram import edit_or_reply
 from telebot.utils.animation import radar_frames
+from telebot.utils.telegram import edit_or_reply
 from telebot.utils.telegram_animation import play_terminal
 
 
 def setup(ctx: BotContext) -> None:
-    @ctx.command("health", aliases=("nox",), category="NØX", owner_only=True,
-                 description="Show verified runtime state without exposing secrets.",
-                 usage=f"{ctx.settings.command_prefix}health")
+    @ctx.command(
+        "health",
+        aliases=("nox",),
+        category="NØX",
+        owner_only=True,
+        description="Show verified runtime state without exposing secrets.",
+        usage=f"{ctx.settings.command_prefix}health",
+    )
     async def health(ctx: BotContext, event, args: str) -> None:
         if not ctx.is_control_chat(event):
             await edit_or_reply(event, "NØX // Diagnostics restricted to operator control chats.")
@@ -26,17 +31,23 @@ def setup(ctx: BotContext) -> None:
             except Exception:
                 return "FAILED"
 
-        uptime = max(0, int((datetime.now(timezone.utc) - ctx.started_at).total_seconds()))
+        uptime = max(0, int((datetime.now(UTC) - ctx.started_at).total_seconds()))
         hours, rest = divmod(uptime, 3600)
         minutes, seconds = divmod(rest, 60)
         rows = [
-            ("Telegram", check(ctx.client.is_connected) if hasattr(ctx.client, "is_connected") else "UNKNOWN"),
+            (
+                "Telegram",
+                check(ctx.client.is_connected) if hasattr(ctx.client, "is_connected") else "UNKNOWN",
+            ),
             ("Core storage", check(ctx.storage.ping)),
             ("AI config", "CONFIGURED" if ctx.ai.is_configured else "MISSING"),
             ("AI reachability", "NOT PROBED"),
             ("Plugins", f"{len(ctx.loaded_plugins)} loaded / {len(ctx.failed_plugins)} failed"),
             ("Commands", str(len(ctx.registry.list_commands()))),
-            ("Log level", f"{get_runtime_log_level()} (verbose={'ON' if ctx.is_log_channel_verbose() else 'OFF'})"),
+            (
+                "Log level",
+                f"{get_runtime_log_level()} (verbose={'ON' if ctx.is_log_channel_verbose() else 'OFF'})",
+            ),
             ("Log channel", "SET" if ctx.get_log_chat_id() is not None else "UNSET"),
             ("Uptime", f"{hours:02d}h {minutes:02d}m {seconds:02d}s"),
         ]
@@ -48,7 +59,7 @@ def setup(ctx: BotContext) -> None:
             except Exception:
                 rows.append(("Autonomy", "UNKNOWN"))
             try:
-                since_24h = (datetime.now(timezone.utc) - timedelta(hours=24)).isoformat()
+                since_24h = (datetime.now(UTC) - timedelta(hours=24)).isoformat()
                 usage = ctx.agent.memory_db.get_ai_usage_summary(since_iso=since_24h)
                 rows.append(
                     (

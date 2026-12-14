@@ -60,4 +60,3 @@ def load_plugins(
         len(ctx.registry.list_commands()),
     )
     return loaded, failed
-

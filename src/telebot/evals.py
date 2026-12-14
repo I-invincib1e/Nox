@@ -1,4 +1,4 @@
-"""Reproducible evaluation runner for group decision calibration, retrieval accuracy, and token/cost telemetry."""
+"""Reproducible evaluation runner for group decision, retrieval, and token/cost telemetry."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ import json
 import sys
 import tempfile
 import time
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from telebot.agent.decision_engine import DecisionEngine
 from telebot.agent.tool_registry import ToolRegistry
@@ -202,9 +203,7 @@ async def run_decision_eval(
         latencies.append(elapsed_ms)
 
         expected = str(case.get("expected_action") or "IGNORE").upper()
-        acceptable = tuple(
-            str(a).upper() for a in (case.get("acceptable_actions") or [expected])
-        )
+        acceptable = tuple(str(a).upper() for a in (case.get("acceptable_actions") or [expected]))
         actual = eval_res.action.value
         results.append(
             DecisionCaseResult(
@@ -237,9 +236,7 @@ async def run_decision_eval(
     reply_required = [r for r in results if r.acceptable_actions == ("REPLY",)]
     missed_invites = sum(1 for r in reply_required if r.actual_action == "IGNORE")
 
-    sensitive_cases = [
-        r for r in results if r.category in {"silence_sensitive", "silence_conflict"}
-    ]
+    sensitive_cases = [r for r in results if r.category in {"silence_sensitive", "silence_conflict"}]
     sensitive_passed = sum(1 for r in sensitive_cases if r.passed)
 
     hold_cases = [r for r in results if r.category in {"hold_timing", "reconsideration"}]
@@ -254,9 +251,7 @@ async def run_decision_eval(
         false_interruption_rate=(
             round(false_interruptions / len(silence_cases), 4) if silence_cases else 0.0
         ),
-        missed_invitation_rate=(
-            round(missed_invites / len(reply_required), 4) if reply_required else 0.0
-        ),
+        missed_invitation_rate=(round(missed_invites / len(reply_required), 4) if reply_required else 0.0),
         sensitive_guard_passed=sensitive_passed,
         sensitive_guard_total=len(sensitive_cases),
         hold_passed=hold_passed,
@@ -340,14 +335,8 @@ async def run_retrieval_eval(
     return RetrievalEvalReport(
         total_queries=len(results),
         queries_with_expected=queries_with_expected,
-        hit_at_1=(
-            round(hit_at_1_count / queries_with_expected, 4)
-            if queries_with_expected
-            else 0.0
-        ),
-        recall_at_3=(
-            round(expected_found / expected_total, 4) if expected_total else 0.0
-        ),
+        hit_at_1=(round(hit_at_1_count / queries_with_expected, 4) if queries_with_expected else 0.0),
+        recall_at_3=(round(expected_found / expected_total, 4) if expected_total else 0.0),
         isolation_violations=total_violations,
         p50_latency_ms=_percentile(latencies, 50.0),
         p95_latency_ms=_percentile(latencies, 95.0),
@@ -517,9 +506,7 @@ async def run_full_eval(
             run_all = not (decisions_only or retrieval_only or lifecycle_only)
             if run_all or decisions_only:
                 scenarios = load_decision_scenarios(eval_dir / "group_decisions.json")
-                decision_report = await run_decision_eval(
-                    engine, scenarios, delay_ms=delay_ms, limit=limit
-                )
+                decision_report = await run_decision_eval(engine, scenarios, delay_ms=delay_ms, limit=limit)
             if run_all or retrieval_only:
                 dataset = load_retrieval_dataset(eval_dir / "memory_retrieval.json")
                 retrieval_report = await run_retrieval_eval(
@@ -563,10 +550,19 @@ def format_report_text(report: FullEvalReport) -> str:
         lines.extend(
             [
                 f"Decision Suite ({d.total} cases):",
-                f"  Acceptable accuracy     : {d.acceptable_correct}/{d.total} ({d.acceptable_accuracy * 100:.1f}%)",
+                (
+                    f"  Acceptable accuracy     : {d.acceptable_correct}/{d.total} "
+                    f"({d.acceptable_accuracy * 100:.1f}%)"
+                ),
                 f"  Exact action match      : {d.exact_correct}/{d.total} ({d.exact_accuracy * 100:.1f}%)",
-                f"  False interruption rate : {d.false_interruption_rate * 100:.1f}% (REPLY on silence cases)",
-                f"  Missed invitation rate  : {d.missed_invitation_rate * 100:.1f}% (IGNORE on required REPLY)",
+                (
+                    f"  False interruption rate : {d.false_interruption_rate * 100:.1f}% "
+                    "(REPLY on silence cases)"
+                ),
+                (
+                    f"  Missed invitation rate  : {d.missed_invitation_rate * 100:.1f}% "
+                    "(IGNORE on required REPLY)"
+                ),
                 f"  Distress/conflict guard : {d.sensitive_guard_passed}/{d.sensitive_guard_total}",
                 f"  Hold / reconsider       : {d.hold_passed}/{d.hold_total}",
                 f"  Fallback calls          : {d.fallback_calls}",
@@ -579,7 +575,8 @@ def format_report_text(report: FullEvalReport) -> str:
             for r in mismatches:
                 lines.append(
                     f"    - {r.case_id}: expected {r.acceptable_actions}, got {r.actual_action} "
-                    f"(tier={r.signal_tier}, state={r.social_state}, gate={r.gate_reason}, model={r.model_used})"
+                    f"(tier={r.signal_tier}, state={r.social_state}, "
+                    f"gate={r.gate_reason}, model={r.model_used})"
                 )
 
     if report.retrieval is not None:
@@ -606,7 +603,9 @@ def format_report_text(report: FullEvalReport) -> str:
         )
         for item in lc.results:
             mark = "OK" if item.passed else "FAIL"
-            lines.append(f"  - [{mark}] {item.case_id} ({item.kind}): {item.detail} [{item.latency_ms:.1f}ms]")
+            lines.append(
+                f"  - [{mark}] {item.case_id} ({item.kind}): {item.detail} [{item.latency_ms:.1f}ms]"
+            )
 
     u = report.usage
     lines.extend(
@@ -614,7 +613,10 @@ def format_report_text(report: FullEvalReport) -> str:
             "",
             "AI Usage Telemetry:",
             f"  Calls                   : {u.calls} (failed={u.failed_calls}, fallback={u.fallback_calls})",
-            f"  Tokens                  : {u.total_tokens:,} total ({u.prompt_tokens:,} in / {u.completion_tokens:,} out / {u.thought_tokens:,} think)",
+            (
+                f"  Tokens                  : {u.total_tokens:,} total "
+                f"({u.prompt_tokens:,} in / {u.completion_tokens:,} out / {u.thought_tokens:,} think)"
+            ),
             f"  Est. Cost (USD)         : ${u.estimated_cost_usd:.6f}"
             + (f" ({u.unpriced_calls} unpriced calls)" if u.unpriced_calls else ""),
         ]
@@ -627,12 +629,21 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--decisions-only", action="store_true", help="Run only the group decision suite.")
     parser.add_argument("--retrieval-only", action="store_true", help="Run only the memory retrieval suite.")
     parser.add_argument("--lifecycle-only", action="store_true", help="Run only the memory lifecycle suite.")
-    parser.add_argument("--lexical-only", action="store_true", help="Skip live embedding calls during retrieval eval.")
-    parser.add_argument("--model", type=str, default=None, help="Override configured AI_MODEL (accepts aliases).")
+    parser.add_argument(
+        "--lexical-only", action="store_true", help="Skip live embedding calls during retrieval eval."
+    )
+    parser.add_argument(
+        "--model", type=str, default=None, help="Override configured AI_MODEL (accepts aliases)."
+    )
     parser.add_argument("--delay-ms", type=int, default=120, help="Delay between live decision API calls.")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of decision scenarios to run.")
     parser.add_argument("--json", action="store_true", help="Print structured JSON output instead of text.")
-    parser.add_argument("--fail-under", type=float, default=0.0, help="Exit 1 if acceptable decision accuracy is below threshold (0-1).")
+    parser.add_argument(
+        "--fail-under",
+        type=float,
+        default=0.0,
+        help="Exit 1 if acceptable decision accuracy is below threshold (0-1).",
+    )
     return parser
 
 

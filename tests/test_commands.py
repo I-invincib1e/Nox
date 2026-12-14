@@ -33,9 +33,7 @@ async def test_parse_and_dispatch(tmp_path) -> None:
     async def handler(c, event, args: str) -> None:
         calls.append(args)
 
-    ctx.registry.register(
-        CommandSpec(name="sum", handler=handler, aliases=("summarize",))
-    )
+    ctx.registry.register(CommandSpec(name="sum", handler=handler, aliases=("summarize",)))
 
     assert ctx.registry.parse(".sum 20 --me", ".") is not None
     assert ctx.registry.parse(".summarize 10", ".") is not None
@@ -45,7 +43,9 @@ async def test_parse_and_dispatch(tmp_path) -> None:
     unauth_event = SimpleNamespace(out=False, sender_id=123, raw_text=".sum 5")
     assert await ctx.registry.dispatch(ctx, unauth_event) is False
 
-    owner_event = SimpleNamespace(out=False, sender_id=999, chat_id=999, is_private=True, raw_text=".summarize 15")
+    owner_event = SimpleNamespace(
+        out=False, sender_id=999, chat_id=999, is_private=True, raw_text=".summarize 15"
+    )
     assert await ctx.registry.dispatch(ctx, owner_event) is True
     assert calls == ["15"]
 
@@ -120,9 +120,11 @@ def test_private_control_boundary() -> None:
     assert not check(SimpleNamespace(out=True, sender_id=100, chat_id=200, is_private=True), (999,), 100)
     assert not check(SimpleNamespace(out=True, sender_id=100, chat_id=-42, is_group=True), (999,), 100)
     assert not check(SimpleNamespace(out=False, sender_id=200, chat_id=200, is_private=True), (999,), 100)
-    assert not CommandRegistry.is_authorized(SimpleNamespace(out=True, sender_id=100), (), authenticated_owner_id=None)
+    assert not CommandRegistry.is_authorized(
+        SimpleNamespace(out=True, sender_id=100), (), authenticated_owner_id=None
+    )
 
-    # Broadcast channel posts owned by the user (sender_id None or channel_id) work when out=True or inside log_chat_id
+    # Broadcast channel posts owned by user (sender_id None or channel_id) work in log_chat_id/out=True
     assert CommandRegistry.is_authorized(
         SimpleNamespace(out=True, sender_id=None, chat_id=-100999, is_channel=True, is_group=False),
         (),

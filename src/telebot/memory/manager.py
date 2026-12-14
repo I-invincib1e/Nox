@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections import deque
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from telebot.memory.database import MemoryDatabase, MemoryRecord, MountedContext
@@ -252,7 +253,7 @@ class MemoryManager:
         self.conversations_dir.mkdir(parents=True, exist_ok=True)
         path = self.conversations_dir / f"{chat_id}.jsonl"
         entry = {
-            "ts": datetime.now(timezone.utc).isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
             "chat_title": chat_title,
             "is_private": is_private,
             "outgoing": outgoing,
@@ -262,3 +263,20 @@ class MemoryManager:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
+    def read_recent_turns(self, chat_id: int, *, limit: int = 20) -> list[str]:
+        """Read up to the last `limit` formatted turns from the chat's JSONL transcript."""
+        path = self.conversations_dir / f"{chat_id}.jsonl"
+        if not path.is_file():
+            return []
+        cap = max(1, min(200, int(limit)))
+        tail: deque[str] = deque(maxlen=cap)
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for raw_line in fh:
+                try:
+                    item = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(item, dict) and item.get("text"):
+                    sender = str(item.get("sender") or "Unknown")
+                    tail.append(f"{sender}: {item['text']}")
+        return list(tail)

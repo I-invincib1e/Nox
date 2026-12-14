@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 from telebot.commands import BotContext, CommandRegistry
 from telebot.config import Settings
@@ -92,14 +91,11 @@ async def test_broken_plugin_is_isolated(tmp_path: Path, monkeypatch) -> None:
     pkg_dir.mkdir()
     (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
     (pkg_dir / "good.py").write_text(
-        "def setup(ctx):\n"
-        "    @ctx.command('good')\n"
-        "    async def _good(c, e, a): pass\n",
+        "def setup(ctx):\n    @ctx.command('good')\n    async def _good(c, e, a): pass\n",
         encoding="utf-8",
     )
     (pkg_dir / "broken.py").write_text(
-        "def setup(ctx):\n"
-        "    raise RuntimeError('broken plugin init')\n",
+        "def setup(ctx):\n    raise RuntimeError('broken plugin init')\n",
         encoding="utf-8",
     )
 
@@ -125,4 +121,3 @@ async def test_broken_plugin_is_isolated(tmp_path: Path, monkeypatch) -> None:
 
     await ai.close()
     storage.close()
-

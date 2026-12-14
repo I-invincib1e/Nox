@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -119,10 +119,8 @@ def _build_env(tmp_path: Path, ai_reply: str = "Mock AI reply"):
     me = User(id=100, first_name="Owner", username="owner_user", bot=False)
     alice = User(id=200, first_name="Alice", username="alice", bot=False)
     bot_user = User(id=300, first_name="HelperBot", username="helper_bot", bot=True)
-    now = datetime.now(timezone.utc)
-    source_chan = Channel(
-        id=1001, title="Source News", photo=ChatPhotoEmpty(), date=now, username="srcnews"
-    )
+    now = datetime.now(UTC)
+    source_chan = Channel(id=1001, title="Source News", photo=ChatPhotoEmpty(), date=now, username="srcnews")
     target_chan = Channel(
         id=1002, title="Target Archive", photo=ChatPhotoEmpty(), date=now, username="tgtarch"
     )
@@ -154,7 +152,9 @@ def _build_env(tmp_path: Path, ai_reply: str = "Mock AI reply"):
     )
     ai = AIService(settings, transport=transport)
     registry = CommandRegistry()
-    ctx = BotContext(client=client, settings=settings, storage=storage, registry=registry, ai=ai, owner_id=me.id)
+    ctx = BotContext(
+        client=client, settings=settings, storage=storage, registry=registry, ai=ai, owner_id=me.id
+    )
 
     async def _dispatcher(event) -> None:
         await registry.dispatch(ctx, event)
@@ -183,7 +183,7 @@ async def test_core_commands(tmp_path: Path) -> None:
 
         alive_ev = FakeMessage(id=2, chat_id=200, sender_id=100, raw_text=".alive", out=True, chat=alice)
         await client.emit(alive_ev)
-        assert "Telebot Userbot is online" in alive_ev.edited[-1]
+        assert "Userbot is online" in alive_ev.edited[-1]
 
         help_ev = FakeMessage(id=3, chat_id=200, sender_id=100, raw_text=".help sum", out=True, chat=alice)
         await client.emit(help_ev)
@@ -217,7 +217,9 @@ async def test_afk_workflow_and_cooldown(tmp_path: Path) -> None:
         assert "AFK enabled" in afk_cmd.edited[-1]
 
         # Bot message ignored
-        bot_dm = FakeMessage(id=2, chat_id=300, sender_id=300, raw_text="hi", is_private=True, sender=bot_user)
+        bot_dm = FakeMessage(
+            id=2, chat_id=300, sender_id=300, raw_text="hi", is_private=True, sender=bot_user
+        )
         await client.emit(bot_dm)
         assert bot_dm.replied == []
 
@@ -373,15 +375,21 @@ async def test_ai_commands_and_autoreply(tmp_path: Path) -> None:
         assert "ON" in ar_on.edited[-1]
 
         # Incoming DM from Alice gets AI auto-reply; immediate second DM blocked by cooldown
-        dm1 = FakeMessage(id=24, chat_id=200, sender_id=200, raw_text="Are you free?", is_private=True, sender=alice)
-        dm2 = FakeMessage(id=25, chat_id=200, sender_id=200, raw_text="Ping again", is_private=True, sender=alice)
+        dm1 = FakeMessage(
+            id=24, chat_id=200, sender_id=200, raw_text="Are you free?", is_private=True, sender=alice
+        )
+        dm2 = FakeMessage(
+            id=25, chat_id=200, sender_id=200, raw_text="Ping again", is_private=True, sender=alice
+        )
         await client.emit(dm1)
         await client.emit(dm2)
         assert dm1.replied == ["Concise AI response"]
         assert dm2.replied == []
 
         # Bot DM never triggers AI auto-reply
-        bot_dm = FakeMessage(id=26, chat_id=300, sender_id=300, raw_text="Automated msg", is_private=True, sender=bot_user)
+        bot_dm = FakeMessage(
+            id=26, chat_id=300, sender_id=300, raw_text="Automated msg", is_private=True, sender=bot_user
+        )
         await client.emit(bot_dm)
         assert bot_dm.replied == []
     finally:

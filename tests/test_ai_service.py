@@ -231,9 +231,7 @@ async def test_usage_accounting_gemini_openai_and_fallback() -> None:
         assert gem.last_usage.thought_tokens == 50
         assert gem.last_usage.scope == "group_reply"
         assert gem.last_usage.chat_id == -123
-        assert gem.last_usage.estimated_cost_usd == pytest.approx(
-            (1000 * 0.30 + 250 * 2.50) / 1_000_000.0
-        )
+        assert gem.last_usage.estimated_cost_usd == pytest.approx((1000 * 0.30 + 250 * 2.50) / 1_000_000.0)
     finally:
         await gem.close()
 
@@ -259,4 +257,3 @@ async def test_usage_accounting_gemini_openai_and_fallback() -> None:
     assert len(events) == 2
     assert estimate_cost_usd("gemini", "gemini-4-hydrogen", 1000, 500) is None
     assert estimate_cost_usd("ollama", "llama3.2", 1000, 500) == 0.0
-

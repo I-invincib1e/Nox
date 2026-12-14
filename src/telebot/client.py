@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
+from typing import Any
 
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
+from telethon.tl.functions.bots import SetBotCommandsRequest
+from telethon.tl.types import BotCommand, BotCommandScopeDefault, BotCommandScopePeer
 
 from telebot.agent.core import AgentCore
 from telebot.commands import BotContext, CommandRegistry
@@ -28,6 +31,67 @@ def create_client(settings: Settings) -> TelegramClient:
         settings.session_path.parent.mkdir(parents=True, exist_ok=True)
         session = str(settings.session_path)
     return TelegramClient(session, settings.api_id, settings.api_hash)
+
+
+async def _sync_bot_commands(
+    client: Any,
+    registry: CommandRegistry,
+    owner_ids: tuple[int, ...],
+) -> None:
+    """Register public/owner `/` command menus cleanly when running in Normal Bot mode."""
+    public_cmds = [
+        BotCommand(command=spec.name, description=(spec.description or spec.name)[:256])
+        for spec in registry.list_commands()
+        if not spec.owner_only and spec.name in {"help", "ping", "id", "alive"}
+    ][:100]
+    try:
+        if public_cmds:
+            await client(
+                SetBotCommandsRequest(
+                    scope=BotCommandScopeDefault(),
+                    lang_code="",
+                    commands=public_cmds,
+                )
+            )
+        owner_cmds = [
+            BotCommand(command=spec.name, description=(spec.description or spec.name)[:256])
+            for spec in registry.list_commands()
+            if spec.name
+            in {
+                "help",
+                "ping",
+                "id",
+                "alive",
+                "boot",
+                "health",
+                "auto",
+                "ai",
+                "sum",
+                "usage",
+                "model",
+                "mount",
+                "logs",
+                "logc",
+                "gactive",
+            }
+        ][:100]
+        for oid in owner_ids:
+            try:
+                peer = await client.get_input_entity(oid)
+                await client(
+                    SetBotCommandsRequest(
+                        scope=BotCommandScopePeer(peer=peer),
+                        lang_code="",
+                        commands=owner_cmds,
+                    )
+                )
+            except Exception as exc:
+                logger.debug("Skipped owner BotCommandScopePeer sync for %s: %s", oid, exc)
+        logger.info(
+            "Synced BotFather `/` command menu (public=%d, owner=%d).", len(public_cmds), len(owner_cmds)
+        )
+    except Exception as exc:
+        logger.debug("Skipped Bot command menu sync: %s", exc)
 
 
 async def run_userbot(settings: Settings | None = None) -> None:
@@ -87,19 +151,30 @@ async def run_userbot(settings: Settings | None = None) -> None:
             )
             if boot_summary.errors:
                 logger.warning("Boot warnings: %s", " | ".join(boot_summary.errors))
-        logger.info("Connecting to Telegram...")
-        phone_arg = cfg.phone_number or (
-            lambda: input("Enter your Telegram phone number (with country code, e.g. +15551234567): ")
+        logger.info(
+            "Connecting to Telegram (mode=%s)...",
+            "bot" if cfg.is_bot_mode else "userbot",
         )
-        await client.start(phone=phone_arg)
+        if cfg.is_bot_mode:
+            await client.start(bot_token=cfg.bot_token)
+        else:
+            phone_arg = cfg.phone_number or (
+                lambda: input("Enter your Telegram phone number (with country code, e.g. +15551234567): ")
+            )
+            await client.start(phone=phone_arg)
         me = await client.get_me()
         ctx.owner_id = me.id
+        ctx.is_bot = bool(getattr(me, "bot", False)) or cfg.is_bot_mode
+        if ctx.is_bot and cfg.bot_sync_commands:
+            await _sync_bot_commands(client, registry, cfg.owner_ids)
         username = f"@{me.username}" if getattr(me, "username", None) else "no-username"
         autonomy_state = agent.controller.state()
         active_groups = len([g for g in agent.controller.list_groups() if g.enabled and not g.muted])
+        mode_label = "Bot" if ctx.is_bot else "Userbot"
         logger.info(
-            "Userbot online as %s (%s, id=%s) | plugins=%d (%d failed) | commands=%d | "
+            "%s online as %s (%s, id=%s) | plugins=%d (%d failed) | commands=%d | "
             "autonomy=%s | active_groups=%d | owner_ids=%d",
+            mode_label,
             getattr(me, "first_name", "User"),
             username,
             me.id,
@@ -110,9 +185,16 @@ async def run_userbot(settings: Settings | None = None) -> None:
             active_groups,
             len(cfg.owner_ids),
         )
+        if ctx.is_bot:
+            logger.info(
+                "Bot mode active: disable BotFather /setprivacy or grant group admin "
+                "so %s receives all group messages.",
+                username,
+            )
         await ctx.emit_log(
-            f"NØX // Online as **{getattr(me, 'first_name', 'User')}** ({username}) | "
-            f"model=`{cfg.ai_model}` | plugins=`{len(loaded)}` | commands=`{len(registry.list_commands())}` | "
+            f"NØX ({mode_label}) // Online as **{getattr(me, 'first_name', 'User')}** ({username}) | "
+            f"model=`{cfg.ai_model}` | plugins=`{len(loaded)}` | "
+            f"commands=`{len(registry.list_commands())}` | "
             f"autonomy=`{'ON' if autonomy_state.enabled else 'OFF'}` | active_groups=`{active_groups}` | "
             f"log_level=`{cfg.log_level}`"
         )
@@ -155,4 +237,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

@@ -20,10 +20,7 @@ def test_missing_credentials_raises_config_error(tmp_path: Path) -> None:
 def test_loads_env_file_and_process_env_overrides(tmp_path: Path) -> None:
     env_file = tmp_path / ".env"
     env_file.write_text(
-        "API_ID=11111\n"
-        "API_HASH=from_file\n"
-        "AI_PROVIDER=gemini\n"
-        "OWNER_IDS=101, 202\n",
+        "API_ID=11111\nAPI_HASH=from_file\nAI_PROVIDER=gemini\nOWNER_IDS=101, 202\n",
         encoding="utf-8",
     )
     settings = Settings.from_env(
@@ -58,4 +55,3 @@ def test_provider_defaults_and_validation() -> None:
             env_path=None,
             environ={"API_ID": "1", "API_HASH": "abc", "AI_TEMPERATURE": "3.5"},
         )
-

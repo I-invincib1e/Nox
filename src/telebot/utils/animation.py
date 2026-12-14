@@ -1,4 +1,5 @@
 """Finite terminal animations, with injectable transport and monotonic pacing."""
+
 from __future__ import annotations
 
 import asyncio
@@ -16,13 +17,19 @@ class AnimationPacer:
         self.next_edit = 0.0
         self.lock = asyncio.Lock()
 
-    async def play(self, frames: Sequence[str], edit: Callable[[str], Awaitable[None]],
-                   *, flood_error: type[Exception], max_frames: int = 5) -> bool:
+    async def play(
+        self,
+        frames: Sequence[str],
+        edit: Callable[[str], Awaitable[None]],
+        *,
+        flood_error: type[Exception],
+        max_frames: int = 5,
+    ) -> bool:
         if self.lock.locked() or self.clock() < self.next_edit:
             return False
         async with self.lock:
             previous = None
-            for frame in frames[:min(5, max(0, max_frames))]:
+            for frame in frames[: min(5, max(0, max_frames))]:
                 if frame == previous:
                     continue
                 delay = self.next_edit - self.clock()

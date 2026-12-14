@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from telethon import events
 
@@ -12,6 +12,7 @@ from telebot.agent.core import AgentCore, BootSummary
 from telebot.commands import BotContext
 from telebot.config import ConfigError, Settings
 from telebot.memory.lifecycle import format_memory_log_card
+from telebot.plugins.ai_assistant import collect_chat_transcript
 from telebot.utils.telegram import edit_or_reply, format_display_name
 from telebot.utils.telegram_animation import play_terminal
 
@@ -41,7 +42,8 @@ _AUTO_HELP = """**Autonomy Commands (`/auto` or `.auto`)**
 - `/auto group on | off | status | mute | unmute` — Control autonomy in the current group
 - `/auto limit <N | off>` — Set max autonomous replies per hour per group (`0`/`off` = unlimited)
 - `/auto quiet <HH:MM> <HH:MM> | off` — Configure quiet hours (24h format)
-- `/auto memory status | search <q> | forget <q> | digest | consolidate | history` — Inspect, digest, consolidate, audit, or delete memories
+- `/auto memory status | search <q> | forget <q> | digest | consolidate | history` —
+  Inspect, digest, consolidate, audit, or delete memories
 - `/auto reset` — Reset autonomous state (requires confirmation)"""
 
 
@@ -53,7 +55,9 @@ def _render_boot_art(*, ok: bool) -> str:
     return "\n".join([f"```{block_lang}", *rendered_lines, "```"])
 
 
-def _format_boot_summary(summary: BootSummary, ctx: BotContext, *, extra_errors: list[str] | None = None) -> str:
+def _format_boot_summary(
+    summary: BootSummary, ctx: BotContext, *, extra_errors: list[str] | None = None
+) -> str:
     all_errors = list(summary.errors) + (extra_errors or [])
     if ctx.failed_plugins:
         all_errors.append(f"Failed plugin(s): {', '.join(sorted(ctx.failed_plugins))}")
@@ -161,7 +165,8 @@ def setup(ctx: BotContext) -> None:
             )
             await edit_or_reply(
                 event,
-                f"**Autonomy OFF.** Immediately halted autonomous replies and cancelled `{cancelled}` pending task(s).",
+                "**Autonomy OFF.** Immediately halted autonomous replies and cancelled "
+                f"`{cancelled}` pending task(s).",
             )
             return
 
@@ -197,7 +202,7 @@ def setup(ctx: BotContext) -> None:
             paused = st.paused_until or "no"
             if st.paused_until:
                 try:
-                    if datetime.now(timezone.utc) >= datetime.fromisoformat(st.paused_until):
+                    if datetime.now(UTC) >= datetime.fromisoformat(st.paused_until):
                         paused = "expired"
                 except ValueError:
                     pass
@@ -217,6 +222,11 @@ def setup(ctx: BotContext) -> None:
             return
 
         if sub == "think":
+            if not ctx.is_control_chat(event):
+                await edit_or_reply(
+                    event, "NØX // `/auto think` traces are restricted to operator control chats."
+                )
+                return
             trace = ctrl.last_decision()
             if trace is None:
                 await edit_or_reply(event, "No group decision has been evaluated yet.")
@@ -228,13 +238,23 @@ def setup(ctx: BotContext) -> None:
             addr_label = trace.addressed_to or "n/a"
             model_label = trace.model_used or ctx.settings.ai_model
             fb_label = " *(fallback)*" if trace.fallback_used else ""
-            gate_line = f"\n- **Gate:** `{trace.gate_reason}`" if trace.gate_reason and trace.gate_reason != "ok" else ""
+            gate_line = (
+                f"\n- **Gate:** `{trace.gate_reason}`"
+                if trace.gate_reason and trace.gate_reason != "ok"
+                else ""
+            )
             lines = [
                 "**NØX // INSTINCT — Latest Decision**",
                 f"- **Group:** {trace.chat_title} (`{trace.chat_id}`)",
-                f"- **Decision:** `{decision}` (score `{trace.relevance_score:.2f}`, tier `{tier_label}`, state `{state_label}`, to `{addr_label}`)",
+                (
+                    f"- **Decision:** `{decision}` (score `{trace.relevance_score:.2f}`, "
+                    f"tier `{tier_label}`, state `{state_label}`, to `{addr_label}`)"
+                ),
                 f"- **Model:** `{model_label}`{fb_label}",
-                f"- **Style:** `{trace.style}` | **Memories used:** `{trace.memories_used}` | **Tools:** `{tools_str}`{gate_line}",
+                (
+                    f"- **Style:** `{trace.style}` | **Memories used:** `{trace.memories_used}` | "
+                    f"**Tools:** `{tools_str}`{gate_line}"
+                ),
                 f"- **Reasoning:** {trace.reason}",
             ]
             await edit_or_reply(event, "\n".join(lines))
@@ -271,25 +291,33 @@ def setup(ctx: BotContext) -> None:
             if action == "on":
                 g = ctrl.set_group_enabled(event.chat_id, title, True)
                 logger.info("Autonomy enabled for group %r (%s).", g.title, g.chat_id)
-                await ctx.emit_log(f"NØX // Group autonomy ON: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
+                await ctx.emit_log(
+                    f"NØX // Group autonomy ON: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id
+                )
                 await edit_or_reply(event, f"Autonomous mode **ON** for **{g.title}**.")
                 return
             if action == "off":
                 g = ctrl.set_group_enabled(event.chat_id, title, False)
                 logger.info("Autonomy disabled for group %r (%s).", g.title, g.chat_id)
-                await ctx.emit_log(f"NØX // Group autonomy OFF: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
+                await ctx.emit_log(
+                    f"NØX // Group autonomy OFF: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id
+                )
                 await edit_or_reply(event, f"Autonomous mode **OFF** for **{g.title}**.")
                 return
             if action == "mute":
                 g = ctrl.set_group_muted(event.chat_id, title, True)
                 logger.info("Group muted: %r (%s).", g.title, g.chat_id)
-                await ctx.emit_log(f"NØX // Group MUTED: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
+                await ctx.emit_log(
+                    f"NØX // Group MUTED: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id
+                )
                 await edit_or_reply(event, f"Muted autonomous replies in **{g.title}**.")
                 return
             if action == "unmute":
                 g = ctrl.set_group_muted(event.chat_id, title, False)
                 logger.info("Group unmuted: %r (%s).", g.title, g.chat_id)
-                await ctx.emit_log(f"NØX // Group UNMUTED: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id)
+                await ctx.emit_log(
+                    f"NØX // Group UNMUTED: **{g.title}** (`{g.chat_id}`)", source_chat_id=event.chat_id
+                )
                 await edit_or_reply(event, f"Unmuted autonomous replies in **{g.title}**.")
                 return
             if action == "status":
@@ -323,15 +351,17 @@ def setup(ctx: BotContext) -> None:
             except ValueError as exc:
                 await edit_or_reply(event, str(exc))
                 return
-            lim_label = f"**{st.default_hourly_limit}** replies/hour" if st.default_hourly_limit > 0 else "**unlimited**"
+            lim_label = (
+                f"**{st.default_hourly_limit}** replies/hour"
+                if st.default_hourly_limit > 0
+                else "**unlimited**"
+            )
             logger.info("Default per-group hourly limit updated to %d.", st.default_hourly_limit)
             await ctx.emit_log(
                 f"NØX // Hourly group limit set to `{st.default_hourly_limit or 'unlimited'}`",
                 source_chat_id=event.chat_id,
             )
-            await edit_or_reply(
-                event, f"Default per-group limit set to {lim_label}."
-            )
+            await edit_or_reply(event, f"Default per-group limit set to {lim_label}.")
             return
 
         if sub == "quiet":
@@ -396,25 +426,15 @@ def setup(ctx: BotContext) -> None:
                 for h in hits:
                     r = h.record
                     lines.append(
-                        f"- `#{r.id}` [{r.scope} | conf={r.confidence:.2f} | x{r.reinforce_count}] {r.content[:150]}"
+                        f"- `#{r.id}` [{r.scope} | conf={r.confidence:.2f} | "
+                        f"x{r.reinforce_count}] {r.content[:150]}"
                     )
                 await edit_or_reply(event, "\n".join(lines))
                 return
             if mem_sub == "digest":
                 chat = await event.get_chat()
                 title = format_display_name(chat, fallback=str(event.chat_id))
-                turns = list(agent._buffers.get(event.chat_id, ()))
-                if not turns and hasattr(ctx.client, "iter_messages"):
-                    collected: list[str] = []
-                    async for msg in ctx.client.iter_messages(event.chat_id, limit=20):
-                        raw_msg = (getattr(msg, "raw_text", None) or "").strip()
-                        if not raw_msg or ctx.is_command_text(raw_msg):
-                            continue
-                        snd = await msg.get_sender()
-                        sname = "Me" if getattr(msg, "out", False) else format_display_name(snd)
-                        collected.append(f"{sname}: {raw_msg}")
-                    collected.reverse()
-                    turns = collected
+                turns = await collect_chat_transcript(ctx, event.chat_id, 20)
                 if not turns:
                     await edit_or_reply(event, "No recent conversation turns found to digest.")
                     return
@@ -427,7 +447,9 @@ def setup(ctx: BotContext) -> None:
                     provenance="manual_digest",
                 )
                 if not results:
-                    await edit_or_reply(event, "No durable memories extracted from recent turns (chatter filtered).")
+                    await edit_or_reply(
+                        event, "No durable memories extracted from recent turns (chatter filtered)."
+                    )
                     return
                 added = sum(1 for r in results if r.action == "added")
                 reinf = sum(1 for r in results if r.action == "reinforced")
@@ -443,7 +465,8 @@ def setup(ctx: BotContext) -> None:
                 )
                 await edit_or_reply(
                     event,
-                    f"**Memory Digest ({title})**: added `{added}`, reinforced `{reinf}`, superseded `{sup}`\n{details}",
+                    f"**Memory Digest ({title})**: added `{added}`, reinforced `{reinf}`, "
+                    f"superseded `{sup}`\n{details}",
                 )
                 return
             if mem_sub == "consolidate":
@@ -458,14 +481,17 @@ def setup(ctx: BotContext) -> None:
                     else None
                 )
                 extra = (
-                    f" | global: clusters `{global_rep.clusters_merged}`, archived `{global_rep.records_archived}`"
+                    f" | global: clusters `{global_rep.clusters_merged}`, "
+                    f"archived `{global_rep.records_archived}`"
                     if global_rep
                     else ""
                 )
                 await edit_or_reply(
                     event,
                     f"**Memory Consolidated (`{target_scope}`)**: "
-                    f"clusters `{rep.clusters_merged}`, consolidated `{rep.records_consolidated}`, archived `{rep.records_archived}`{extra}",
+                    f"clusters `{rep.clusters_merged}`, "
+                    f"consolidated `{rep.records_consolidated}`, "
+                    f"archived `{rep.records_archived}`{extra}",
                 )
                 return
             if mem_sub == "history":
@@ -474,14 +500,14 @@ def setup(ctx: BotContext) -> None:
                     lim = max(1, min(20, int(tokens[2])))
                 hist = agent.memory.list_history(limit=lim)
                 if not hist:
-                    await edit_or_reply(event, "No superseded, consolidated, or archived memory revisions recorded yet.")
+                    await edit_or_reply(
+                        event, "No superseded, consolidated, or archived memory revisions recorded yet."
+                    )
                     return
                 lines = [f"**Memory Lifecycle History (`{len(hist)}`):**"]
                 for r in hist:
                     arrow = f" -> #{r.superseded_by}" if r.superseded_by else ""
-                    lines.append(
-                        f"- `#{r.id}` [{r.status.upper()}{arrow} | {r.scope}] {r.content[:130]}"
-                    )
+                    lines.append(f"- `#{r.id}` [{r.status.upper()}{arrow} | {r.scope}] {r.content[:130]}")
                 await edit_or_reply(event, "\n".join(lines))
                 return
             if mem_sub == "forget":
@@ -492,22 +518,28 @@ def setup(ctx: BotContext) -> None:
                 deleted = agent.memory.forget(query)
                 await edit_or_reply(event, f"Removed `{deleted}` memory record(s) matching `{query}`.")
                 return
-            await edit_or_reply(event, "Usage: `/auto memory <status|search|forget|digest|consolidate|history>`")
+            await edit_or_reply(
+                event, "Usage: `/auto memory <status|search|forget|digest|consolidate|history>`"
+            )
             return
 
         if sub == "reset":
             if len(tokens) >= 2 and tokens[1].lower() == "confirm":
                 ctrl.reset_all()
                 logger.info("Autonomy state reset via /auto reset confirm.")
-                await ctx.emit_log("NØX // Autonomy state reset (memories preserved)", source_chat_id=event.chat_id)
+                await ctx.emit_log(
+                    "NØX // Autonomy state reset (memories preserved)", source_chat_id=event.chat_id
+                )
                 await edit_or_reply(
                     event,
-                    "**Autonomy state reset** (group monitoring cleared, global mode ready, memories preserved).",
+                    "**Autonomy state reset** "
+                    "(group monitoring cleared, global mode ready, memories preserved).",
                 )
             else:
                 await edit_or_reply(
                     event,
-                    "Confirm resetting all autonomy settings and group states by running `/auto reset confirm`.",
+                    "Confirm resetting all autonomy settings and group states by running "
+                    "`/auto reset confirm`.",
                 )
             return
 

@@ -31,7 +31,7 @@ async def _resolve_target(ctx: BotContext, event, raw: str) -> tuple[int, str]:
     if raw.strip().lower() == "here":
         chat = await event.get_chat()
         return event.chat_id, format_display_name(chat, fallback=str(event.chat_id))
-    return await resolve_chat(ctx.client, raw)
+    return await resolve_chat(ctx.client, raw, owner_ids=ctx.settings.owner_ids)
 
 
 def _parse_user_ids(tokens: list[str]) -> list[int]:
@@ -71,7 +71,8 @@ def setup(ctx: BotContext) -> None:
             if current is None:
                 await edit_or_reply(
                     event,
-                    f"No log channel configured. Set one with `{prefix}logc <channel_or_group_id | here | me>`.\n"
+                    f"No log channel configured. Set one with "
+                    f"`{prefix}logc <channel_or_group_id | here | me>`.\n"
                     f"- **Log-channel verbose:** `{verbose_state}` | **Level:** `{get_runtime_log_level()}`\n"
                     f"- **Log file:** `{log_file_label}`",
                 )
@@ -120,7 +121,9 @@ def setup(ctx: BotContext) -> None:
             return
 
         try:
-            await ctx.client.send_message(target_id, f"NØX // Log channel linked: **{title}** (`{target_id}`).")
+            await ctx.client.send_message(
+                target_id, f"NØX // Log channel linked: **{title}** (`{target_id}`)."
+            )
         except Exception as exc:
             await edit_or_reply(
                 event,
@@ -130,7 +133,46 @@ def setup(ctx: BotContext) -> None:
 
         ctx.storage.set_log_chat(target_id, title)
         logger.info("Log channel set to %r (%s).", title, target_id)
-        await edit_or_reply(event, f"**Log channel set to** {title} (`{target_id}`).")
+
+        warning = ""
+        try:
+            entity = (
+                await event.get_chat()
+                if target_id == event.chat_id
+                else await ctx.client.get_entity(target_id)
+            )
+        except Exception:
+            entity = None
+
+        if entity is not None:
+            is_broadcast = bool(getattr(entity, "broadcast", False))
+            is_group = bool(getattr(entity, "megagroup", False)) or (
+                hasattr(entity, "title") and not is_broadcast
+            )
+            member_count = getattr(entity, "participants_count", None)
+            if member_count is None and is_group and hasattr(ctx.client, "get_participants"):
+                try:
+                    parts = await ctx.client.get_participants(target_id, limit=0)
+                    member_count = getattr(parts, "total", None)
+                except Exception:
+                    member_count = None
+
+            threshold = 2 if ctx.is_bot else 1
+            if is_group and (member_count is None or not isinstance(member_count, int) or member_count > 1):
+                count_note = f" ({member_count} members)" if isinstance(member_count, int) else ""
+                warning = (
+                    f"\n**Warning:** **{title}** is a non-broadcast group{count_note}. "
+                    "Log channels receive private alerts/output and have control-chat privileges; "
+                    "other participants or shared anonymous admins may view or interfere with "
+                    "control commands. Prefer a private 1-member broadcast channel."
+                )
+            elif isinstance(member_count, int) and member_count > threshold:
+                warning = (
+                    f"\n**Warning:** **{title}** has `{member_count}` participants/subscribers. "
+                    "Ensure only trusted owners have access to this log channel."
+                )
+
+        await edit_or_reply(event, f"**Log channel set to** {title} (`{target_id}`).{warning}")
 
     @ctx.command(
         "logs",
@@ -152,7 +194,9 @@ def setup(ctx: BotContext) -> None:
 
         if sub == "level":
             if len(tokens) < 2:
-                log_file_label = str(ctx.settings.log_file) if ctx.settings.log_file is not None else "disabled"
+                log_file_label = (
+                    str(ctx.settings.log_file) if ctx.settings.log_file is not None else "disabled"
+                )
                 await edit_or_reply(
                     event,
                     f"**Runtime log level:** `{get_runtime_log_level()}`\n"
@@ -182,9 +226,7 @@ def setup(ctx: BotContext) -> None:
         if sub == "clear":
             cleared = clear_log_file(ctx.settings.log_file)
             msg = (
-                f"Cleared log file `{ctx.settings.log_file}`."
-                if cleared
-                else "No active log file to clear."
+                f"Cleared log file `{ctx.settings.log_file}`." if cleared else "No active log file to clear."
             )
             logger.info("Log file clear requested (cleared=%s).", cleared)
             await edit_or_reply(event, msg)
@@ -261,7 +303,8 @@ def setup(ctx: BotContext) -> None:
             if not all_ids:
                 await edit_or_reply(
                     event,
-                    f"No active groups configured. Enable one with `{prefix}gactive <group_id | here> [user_ids...]`.",
+                    f"No active groups configured. Enable one with "
+                    f"`{prefix}gactive <group_id | here> [user_ids...]`.",
                 )
                 return
             lines = ["**Active Group Configuration**"]
@@ -271,9 +314,7 @@ def setup(ctx: BotContext) -> None:
                 state = "ON" if (g and g.enabled) else "OFF"
                 mute = " [MUTED]" if (g and g.muted) else ""
                 p_count = auth_counts.get(gid, 0)
-                lines.append(
-                    f"- **{title}** (`{gid}`): {state}{mute} | authorized participants: `{p_count}`"
-                )
+                lines.append(f"- **{title}** (`{gid}`): {state}{mute} | authorized participants: `{p_count}`")
             await edit_or_reply(event, "\n".join(lines))
             return
 
@@ -316,7 +357,8 @@ def setup(ctx: BotContext) -> None:
                 event,
                 f"**Group `{title}`** (`{group_id}`)\n"
                 f"- **Active:** `{enabled}` | **Muted:** `{muted}`\n"
-                f"- **Authorized participant IDs:** `{len(auth_uids)}` ({', '.join(map(str, auth_uids)) or 'none'})",
+                f"- **Authorized participant IDs:** `{len(auth_uids)}` "
+                f"({', '.join(map(str, auth_uids)) or 'none'})",
             )
             return
 

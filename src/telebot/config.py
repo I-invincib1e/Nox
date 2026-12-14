@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
 
 from dotenv import dotenv_values, set_key
 
@@ -174,7 +174,9 @@ def _parse_participant_pairs(raw: str | None) -> frozenset[tuple[int, int]]:
             if chat >= 0 or user <= 0:
                 raise ValueError
         except ValueError as exc:
-            raise ConfigError("AUTO_AI_AUTHORIZED_PARTICIPANTS expects negative chat ID:positive user ID pairs.") from exc
+            raise ConfigError(
+                "AUTO_AI_AUTHORIZED_PARTICIPANTS expects negative chat ID:positive user ID pairs."
+            ) from exc
         pairs.add((chat, user))
     return frozenset(pairs)
 
@@ -231,9 +233,7 @@ def _load_system_prompt(raw_prompt: str | None, prompt_file_raw: str | None, def
 def _parse_log_level(raw: str | None) -> str:
     cleaned = (raw or "INFO").strip().upper()
     if cleaned not in {"DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"}:
-        raise ConfigError(
-            f"LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL; got {raw!r}."
-        )
+        raise ConfigError(f"LOG_LEVEL must be one of DEBUG, INFO, WARNING, ERROR, CRITICAL; got {raw!r}.")
     return "WARNING" if cleaned == "WARN" else cleaned
 
 
@@ -257,6 +257,9 @@ class Settings:
     session_name: str = "userbot"
     session_string: str = ""
     phone_number: str = ""
+    bot_mode: str = "auto"
+    bot_token: str = ""
+    bot_sync_commands: bool = True
     command_prefix: str = "."
     command_prefixes: tuple[str, ...] = (".", "/")
     database_path: Path = Path("data/userbot.db")
@@ -297,9 +300,19 @@ class Settings:
     auto_ai_authorized_participants: frozenset[tuple[int, int]] = frozenset()
 
     @property
+    def is_bot_mode(self) -> bool:
+        """Return True when running as a standard Bot API account via BOT_TOKEN."""
+        if self.bot_mode == "bot":
+            return True
+        if self.bot_mode == "userbot":
+            return False
+        return bool(self.bot_token)
+
+    @property
     def session_path(self) -> Path:
         """Filesystem path for the local SQLite Telethon session file."""
-        return Path("data") / self.session_name
+        suffix = "_bot" if self.is_bot_mode else ""
+        return Path("data") / f"{self.session_name}{suffix}"
 
     @classmethod
     def from_env(
@@ -327,6 +340,19 @@ class Settings:
             raise ConfigError("API_HASH is required. Get one from https://my.telegram.org.")
 
         session_name = (merged.get("SESSION_NAME") or "userbot").strip() or "userbot"
+        bot_mode = (merged.get("BOT_MODE") or "auto").strip().lower()
+        if bot_mode not in {"auto", "userbot", "bot"}:
+            raise ConfigError(f"BOT_MODE must be one of 'auto', 'userbot', 'bot'; got {bot_mode!r}.")
+        bot_token = (merged.get("BOT_TOKEN") or merged.get("TELEGRAM_BOT_TOKEN") or "").strip()
+        bot_sync_commands = _parse_bool(merged.get("BOT_SYNC_COMMANDS"), True, "BOT_SYNC_COMMANDS")
+        owner_ids = _parse_int_tuple(merged.get("OWNER_IDS"), "OWNER_IDS")
+        effective_bot = bot_mode == "bot" or (bot_mode == "auto" and bool(bot_token))
+        if bot_mode == "bot" and not bot_token:
+            raise ConfigError("BOT_TOKEN is required when BOT_MODE=bot.")
+        if effective_bot and not owner_ids:
+            raise ConfigError(
+                "OWNER_IDS is required in Normal Bot mode so only trusted operators control NØX."
+            )
         command_prefix = (merged.get("COMMAND_PREFIX") or ".").strip()
         if not command_prefix or any(ch.isspace() for ch in command_prefix):
             raise ConfigError("COMMAND_PREFIX must be non-empty without whitespace.")
@@ -342,15 +368,15 @@ class Settings:
         raw_model = (merged.get("AI_MODEL") or "").strip() or default_model
         ai_model = resolve_model_name(raw_model, ai_provider)
         ai_fallback_models = _parse_model_list(merged.get("AI_FALLBACK_MODELS"), ai_provider)
-        ai_embedding_model = (
-            merged.get("AI_EMBEDDING_MODEL") or ""
-        ).strip() or "gemini-embedding-001"
+        ai_embedding_model = (merged.get("AI_EMBEDDING_MODEL") or "").strip() or "gemini-embedding-001"
         prompt_file_raw = (merged.get("AI_SYSTEM_PROMPT_FILE") or "").strip()
         if not prompt_file_raw and Path("prompts/system_prompt.md").is_file() and env_path is not None:
             prompt_file_raw = "prompts/system_prompt.md"
         prompt_file = Path(prompt_file_raw) if prompt_file_raw else None
         ai_system_prompt = _load_system_prompt(
-            merged.get("AI_SYSTEM_PROMPT"), prompt_file_raw, str(cls.__dataclass_fields__["ai_system_prompt"].default)
+            merged.get("AI_SYSTEM_PROMPT"),
+            prompt_file_raw,
+            str(cls.__dataclass_fields__["ai_system_prompt"].default),
         )
 
         return cls(
@@ -359,25 +385,22 @@ class Settings:
             session_name=session_name,
             session_string=(merged.get("SESSION_STRING") or "").strip(),
             phone_number=(merged.get("PHONE_NUMBER") or "").strip(),
+            bot_mode=bot_mode,
+            bot_token=bot_token,
+            bot_sync_commands=bot_sync_commands,
             command_prefix=command_prefix,
             command_prefixes=command_prefixes,
             database_path=Path((merged.get("DATABASE_PATH") or "data/userbot.db").strip()),
-            memory_database_path=Path(
-                (merged.get("MEMORY_DATABASE_PATH") or "data/memory.db").strip()
-            ),
+            memory_database_path=Path((merged.get("MEMORY_DATABASE_PATH") or "data/memory.db").strip()),
             workspace_root=Path((merged.get("AGENT_WORKSPACE_DIR") or ".").strip()),
             log_level=_parse_log_level(merged.get("LOG_LEVEL")),
             log_file=_parse_log_file(merged.get("LOG_FILE")),
             log_max_bytes=_parse_int(
                 merged.get("LOG_MAX_BYTES"), 5 * 1024 * 1024, "LOG_MAX_BYTES", min_value=1024
             ),
-            log_backup_count=_parse_int(
-                merged.get("LOG_BACKUP_COUNT"), 5, "LOG_BACKUP_COUNT", min_value=0
-            ),
-            log_channel_verbose=_parse_bool(
-                merged.get("LOG_CHANNEL_VERBOSE"), False, "LOG_CHANNEL_VERBOSE"
-            ),
-            owner_ids=_parse_int_tuple(merged.get("OWNER_IDS"), "OWNER_IDS"),
+            log_backup_count=_parse_int(merged.get("LOG_BACKUP_COUNT"), 5, "LOG_BACKUP_COUNT", min_value=0),
+            log_channel_verbose=_parse_bool(merged.get("LOG_CHANNEL_VERBOSE"), False, "LOG_CHANNEL_VERBOSE"),
+            owner_ids=owner_ids,
             afk_cooldown_seconds=_parse_int(
                 merged.get("AFK_COOLDOWN_SECONDS"), 300, "AFK_COOLDOWN_SECONDS", min_value=0
             ),
@@ -393,9 +416,7 @@ class Settings:
             ai_system_prompt=ai_system_prompt,
             ai_system_prompt_file=prompt_file,
             env_file=loaded_env_file,
-            ai_max_tokens=_parse_int(
-                merged.get("AI_MAX_TOKENS"), 1200, "AI_MAX_TOKENS", min_value=1
-            ),
+            ai_max_tokens=_parse_int(merged.get("AI_MAX_TOKENS"), 1200, "AI_MAX_TOKENS", min_value=1),
             ai_temperature=_parse_float(
                 merged.get("AI_TEMPERATURE"),
                 0.7,
@@ -412,9 +433,7 @@ class Settings:
             ai_autoreply_cooldown=_parse_int(
                 merged.get("AI_AUTOREPLY_COOLDOWN"), 20, "AI_AUTOREPLY_COOLDOWN", min_value=0
             ),
-            auto_boot_on_start=_parse_bool(
-                merged.get("AUTO_BOOT_ON_START"), True, "AUTO_BOOT_ON_START"
-            ),
+            auto_boot_on_start=_parse_bool(merged.get("AUTO_BOOT_ON_START"), True, "AUTO_BOOT_ON_START"),
             auto_default_hourly_limit=_parse_int(
                 merged.get("AUTO_DEFAULT_HOURLY_LIMIT"), 0, "AUTO_DEFAULT_HOURLY_LIMIT", min_value=0
             ),
@@ -440,4 +459,3 @@ class Settings:
                 min_value=0,
             ),
         )
-

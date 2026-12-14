@@ -137,14 +137,32 @@ def media_label(message: object) -> str:
     return "media" if getattr(message, "media", None) is not None else ""
 
 
-async def resolve_chat(client: TelegramClient, raw: str) -> tuple[int, str]:
+async def resolve_chat(
+    client: TelegramClient,
+    raw: str,
+    *,
+    owner_ids: tuple[int, ...] = (),
+) -> tuple[int, str]:
     """Resolve 'me', numeric chat ID, t.me link, or @username into (marked_peer_id, title)."""
     target = raw.strip()
     if not target:
         raise ValueError("Chat target cannot be empty.")
 
+    me = await client.get_me() if hasattr(client, "get_me") else None
+    is_bot = bool(getattr(me, "bot", False))
+
     if target.lower() == "me":
-        me = await client.get_me()
+        if is_bot:
+            if not owner_ids:
+                raise ValueError(
+                    "Normal bots do not have Saved Messages; configure OWNER_IDS for private delivery."
+                )
+            owner_id = owner_ids[0]
+            try:
+                entity = await _get_entity_with_refresh(client, owner_id, allow_dialogs=False)
+                return utils.get_peer_id(entity), format_display_name(entity, fallback=str(owner_id))
+            except Exception:
+                return owner_id, f"Owner ({owner_id})"
         return utils.get_peer_id(me), "Saved Messages"
 
     if match := _TME_PRIVATE_LINK_RE.match(target):
@@ -157,17 +175,22 @@ async def resolve_chat(client: TelegramClient, raw: str) -> tuple[int, str]:
         except ValueError:
             lookup = target
 
-    entity = await _get_entity_with_refresh(client, lookup)
+    entity = await _get_entity_with_refresh(client, lookup, allow_dialogs=not is_bot)
     peer_id = utils.get_peer_id(entity)
     title = format_display_name(entity, fallback=str(peer_id))
     return peer_id, title
 
 
-async def _get_entity_with_refresh(client: TelegramClient, lookup: int | str):
+async def _get_entity_with_refresh(
+    client: TelegramClient,
+    lookup: int | str,
+    *,
+    allow_dialogs: bool = True,
+):
     try:
         return await client.get_entity(lookup)
     except Exception:
-        if hasattr(client, "get_dialogs"):
+        if allow_dialogs and hasattr(client, "get_dialogs"):
             try:
                 await client.get_dialogs(limit=100)
                 return await client.get_entity(lookup)

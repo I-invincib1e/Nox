@@ -65,7 +65,11 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
 - **Tool, SSRF & Workspace Security Hardening (`tools/builtin.py`, `permissions.py`, `tool_registry.py`, `decision_engine.py`, `.github/workflows/ci.yml`):**
   - Closed SSRF redirect bypasses (`follow_redirects=False` with 5-hop revalidation), DNS rebinding (`_parse_and_pin_public_url` pins resolved public IP with `Host` header + HTTPS `sni_hostname`), fail-closed DNS errors, embedded credentials, IPv4-mapped IPv6/CGNAT addresses, and `512 KB` response size limits.
   - Fixed `memory_save` global-scope leakage (defaults to `personal` in private mode / `group` in groups, requires `confirm_global=true`), replaced `[Verified tool output]` framing with `<tool_output ... trust="untrusted_data">`, and locked per-turn web taint (`untrusted_sources`) so reading web content blocks `memory_save` and `note_writer` in the same turn.
-  - Blocked `data/` (except `data/notes/`) in `validate_workspace_path`—closing `data/conversations/*.jsonl`, logs, and SQLite WAL/SHM sidecars—added size/turn write bounds on `memory_save` (`1,000` chars, `3`/turn) and `note_writer` (`16 KB`/call, `256 KB`/file, `3`/turn), added cross-platform CI (`.github/workflows/ci.yml`), and expanded `tests/test_tools_security.py` (`67` total tests passing).
+  - Blocked `data/` (except `data/notes/`) in `validate_workspace_path`—closing `data/conversations/*.jsonl`, logs, and SQLite WAL/SHM sidecars—added size/turn write bounds on `memory_save` (`1,000` chars, `3`/turn) and `note_writer` (`16 KB`/call, `256 KB`/file, `3`/turn), added cross-platform CI (`.github/workflows/ci.yml`), and expanded `tests/test_tools_security.py`.
+- **Full Audit Hardening, Ruff CI & Dual Normal Bot (`BOT_TOKEN`) + Userbot Support (`config.py`, `client.py`, `commands.py`, plugins, `pyproject.toml`, `.github/workflows/ci.yml`):**
+  - Added Normal Bot mode (`BOT_MODE=auto|bot|userbot`, `BOT_TOKEN`, mandatory `OWNER_IDS` check, `_bot` session suffix, bot-token regex secret redaction, Telegram `/` menu syncing via `SetBotCommandsRequest`, `"me"` → `OWNER_IDS[0]` delivery fallback, and runtime/JSONL transcript fallback for `.sum`/`.draft`/digest).
+  - Closed remaining high/medium audit findings: untrusted `<mounted_context>` / `<chat_transcript>` XML framing + `mounted_context` write taint lock, `5`-mount cap (`2500` chars), `"Connection": "close"` on IP-pinned HTTP sockets, `ChatForwardsRestrictedError` copy-loop/chunking + invalid regex guards in `.fwd`/`.archive`, bot-sender/flood/eviction guards in `.watch`/`.afk`/`.autoreply`, non-broadcast `.logc` group warning, and SQLite `WAL` + `busy_timeout=5000`.
+  - Enabled Ruff lint rules (`E, F, I, UP, B, W`) in `pyproject.toml` and CI, cleaned up all formatting/lint issues across `src/` and `tests/`, and documented the full Threat Model and Bot vs. Userbot comparison in `README.md`.
 
 ---
 
@@ -78,6 +82,8 @@ A chronological record of how **NØX** (`Telebot`) was built, the architectural 
    - Telegram's anti-spam and `FloodWait` limits cap terminal animations at 5 frames spaced `>= 2s` apart — smooth real-time terminal streaming is not feasible on user accounts.
 3. **Live Unsandboxed Network Requirement & Daemon Lifespan:**
    - Standard sandboxed shells block MTProto socket connections (`WinError 5: Access is denied`), requiring unsandboxed execution for live Telegram sessions, and background session tasks can still be terminated when an external host session ends.
+4. **Telegram Normal Bot API Platform Restrictions:**
+   - Telegram forbids `@bot` accounts from calling `messages.getHistory` (`BotMethodInvalidError`) on messages prior to runtime observation and does not provide Saved Messages (`me`). NØX bridges this using live JSONL/memory buffers and `OWNER_IDS[0]` DM delivery, while passive ambient group evaluation still requires `/setprivacy` Disabled in `@BotFather` or admin permissions.
 4. **Unwired & Deferred Items:**
    - Integrating `CORE_PSYCHOLOGY_AND_PHILOSOPHY.md` into runtime prompt adapters and a persisted evolving/abandoned belief ledger.
    - Scheduler, persona modes, and BLACKBOX diagnostics.

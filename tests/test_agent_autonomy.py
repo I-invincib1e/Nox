@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -276,6 +275,7 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         for frame in frames:
             await event.edit(frame)
         return True
+
     monkeypatch.setattr("telebot.plugins.boot_and_auto.play_terminal", mock_terminal)
     prompt_file = tmp_path / "prompt.md"
     prompt_file.write_text("# Identity: Custom Agent\nBe concise.", encoding="utf-8")
@@ -306,9 +306,20 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
             decision_input = str(body["contents"])
             held_checks.append("Reconsidering a held turn: True" in decision_input)
             if len(held_checks) <= 2:
-                return httpx.Response(200, json={"candidates": [{"content": {"parts": [
-                    {"text": json.dumps({"action": "HOLD", "should_respond": True})}
-                ]}}]})
+                return httpx.Response(
+                    200,
+                    json={
+                        "candidates": [
+                            {
+                                "content": {
+                                    "parts": [
+                                        {"text": json.dumps({"action": "HOLD", "should_respond": True})}
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                )
             return httpx.Response(
                 200,
                 json={
@@ -337,7 +348,18 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
             200,
             json={
                 "candidates": [
-                    {"content": {"parts": [{"text": "You can build an async Python agent with Telethon and asyncio queues."}]}}
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": (
+                                "You can build an async Python agent with "
+                                "Telethon and asyncio queues."
+                            )
+                                }
+                            ]
+                        }
+                    }
                 ]
             },
         )
@@ -345,7 +367,9 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
     settings = Settings.from_env(env_file)
     me = User(id=100, first_name="Owner", username="owner", bot=False)
     bob = User(id=200, first_name="Bob", username="bob", bot=False)
-    group = Chat(id=500, title="Python Devs", photo=None, date=datetime.now(timezone.utc), participants_count=5, version=1)
+    group = Chat(
+        id=500, title="Python Devs", photo=None, date=datetime.now(UTC), participants_count=5, version=1
+    )
     client = FakeBotClient(me)
     storage = Storage(settings.database_path)
     ai = AIService(settings, transport=httpx.MockTransport(gemini_handler))
@@ -369,7 +393,9 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
 
     try:
         # 1. /boot runs multi-stage boot sequence and finishes with ONLY the Braille art
-        boot_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me)
+        boot_ev = FakeMsg(
+            id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me
+        )
         await client.emit(boot_ev)
         assert len(boot_ev.edited) == 4
         assert "NEURAL AWAKENING" in boot_ev.edited[0]
@@ -380,16 +406,27 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         assert terminal_calls == [True]
 
         # 2. Enable autonomy in group via /auto group on
-        grp_on = FakeMsg(id=2, chat_id=-500, sender_id=100, raw_text="/auto group on", out=True, is_group=True, chat=group)
+        grp_on = FakeMsg(
+            id=2, chat_id=-500, sender_id=100, raw_text="/auto group on", out=True, is_group=True, chat=group
+        )
         await client.emit(grp_on)
         assert "Autonomous mode **ON**" in grp_on.edited[-1]
 
         # 3. Non-owner group member CANNOT run /auto off
-        spoof_off = FakeMsg(id=3, chat_id=-500, sender_id=200, raw_text="/auto off", out=False, is_group=True, sender=bob, chat=group)
+        spoof_off = FakeMsg(
+            id=3,
+            chat_id=-500,
+            sender_id=200,
+            raw_text="/auto off",
+            out=False,
+            is_group=True,
+            sender=bob,
+            chat=group,
+        )
         await client.emit(spoof_off)
         assert agent.controller.state().enabled is True
 
-        # 4. Relevant incoming group question from ANY human participant triggers decision + reply + /auto think
+        # 4. Relevant incoming group question from any human participant triggers decision + reply
         q_msg = FakeMsg(
             id=4,
             chat_id=-500,
@@ -411,8 +448,15 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         )
         assert await agent.process_group_event(bot_msg) is False
         for index, line in enumerate(("Give me a sec", "Still looking")):
-            waiting = FakeMsg(id=10 + index, chat_id=-500, sender_id=200, raw_text=line,
-                              is_group=True, sender=bob, chat=group)
+            waiting = FakeMsg(
+                id=10 + index,
+                chat_id=-500,
+                sender_id=200,
+                raw_text=line,
+                is_group=True,
+                sender=bob,
+                chat=group,
+            )
             assert await agent.process_group_event(waiting) is False
             assert not waiting.replied
             assert agent.controller.last_decision().action == ("HOLD" if index == 0 else "IGNORE")
@@ -421,7 +465,9 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         assert sent is True
         assert "Telethon and asyncio queues" in q_msg.replied[0]
 
-        think_ev = FakeMsg(id=5, chat_id=100, sender_id=100, raw_text="/auto think", out=True, is_private=True, chat=me)
+        think_ev = FakeMsg(
+            id=5, chat_id=100, sender_id=100, raw_text="/auto think", out=True, is_private=True, chat=me
+        )
         await client.emit(think_ev)
         assert "RESPOND" in think_ev.edited[-1]
 
@@ -433,7 +479,9 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         agent.controller.register_task(-500, slow_task)
         epoch_before = agent.controller.epoch
 
-        off_ev = FakeMsg(id=6, chat_id=100, sender_id=100, raw_text="/auto off", out=True, is_private=True, chat=me)
+        off_ev = FakeMsg(
+            id=6, chat_id=100, sender_id=100, raw_text="/auto off", out=True, is_private=True, chat=me
+        )
         await client.emit(off_ev)
         await asyncio.sleep(0)
         assert "Autonomy OFF" in off_ev.edited[-1]
@@ -441,7 +489,9 @@ async def test_boot_and_auto_commands_plus_critical_stop(tmp_path: Path, monkeyp
         assert agent.controller.check_group_eligibility(-500, expected_epoch=epoch_before).allowed is False
 
         # 7. /auto reset requires confirmation
-        reset_prompt = FakeMsg(id=7, chat_id=100, sender_id=100, raw_text="/auto reset", out=True, is_private=True, chat=me)
+        reset_prompt = FakeMsg(
+            id=7, chat_id=100, sender_id=100, raw_text="/auto reset", out=True, is_private=True, chat=me
+        )
         await client.emit(reset_prompt)
         assert "/auto reset confirm" in reset_prompt.edited[-1]
 
@@ -465,7 +515,9 @@ async def test_boot_reports_degraded_when_real_check_fails(tmp_path: Path, monke
         for frame in frames:
             await event.edit(frame)
         return True
+
     monkeypatch.setattr("telebot.plugins.boot_and_auto.play_terminal", mock_terminal)
+
     def failing_gemini(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": {"message": "API key expired"}})
 
@@ -508,7 +560,9 @@ async def test_boot_reports_degraded_when_real_check_fails(tmp_path: Path, monke
     load_plugins(ctx)
 
     try:
-        boot_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me)
+        boot_ev = FakeMsg(
+            id=1, chat_id=100, sender_id=100, raw_text="/boot", out=True, is_private=True, chat=me
+        )
         await client.emit(boot_ev)
         assert "AI: FAILED" in boot_ev.edited[2]
         assert "NØX // DEGRADED" in boot_ev.edited[-1]
@@ -544,8 +598,14 @@ async def test_model_command_list_set_fallback_and_ai_override(tmp_path: Path) -
                 200,
                 json={
                     "models": [
-                        {"name": "models/gemini-4-hydrogen", "supportedGenerationMethods": ["generateContent"]},
-                        {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]},
+                        {
+                            "name": "models/gemini-4-hydrogen",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
+                        {
+                            "name": "models/gemini-3.8-flash",
+                            "supportedGenerationMethods": ["generateContent"],
+                        },
                         {"name": "models/gemini-2.5-pro", "supportedGenerationMethods": ["generateContent"]},
                     ]
                 },
@@ -579,22 +639,48 @@ async def test_model_command_list_set_fallback_and_ai_override(tmp_path: Path) -
     load_plugins(ctx)
 
     try:
-        list_ev = FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/model list 4", out=True, is_private=True, chat=me)
+        list_ev = FakeMsg(
+            id=1, chat_id=100, sender_id=100, raw_text="/model list 4", out=True, is_private=True, chat=me
+        )
         await client.emit(list_ev)
         assert "gemini-4-hydrogen" in list_ev.edited[-1]
         assert "hydrogen" in list_ev.edited[-1]
 
-        set_ev = FakeMsg(id=2, chat_id=100, sender_id=100, raw_text="/model set hydrogen", out=True, is_private=True, chat=me)
+        set_ev = FakeMsg(
+            id=2,
+            chat_id=100,
+            sender_id=100,
+            raw_text="/model set hydrogen",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(set_ev)
         assert "gemini-4-hydrogen" in set_ev.edited[-1]
         assert ctx.settings.ai_model == "gemini-4-hydrogen"
         assert "AI_MODEL=gemini-4-hydrogen" in env_file.read_text(encoding="utf-8")
 
-        fb_ev = FakeMsg(id=3, chat_id=100, sender_id=100, raw_text="/model fallback pro,lite", out=True, is_private=True, chat=me)
+        fb_ev = FakeMsg(
+            id=3,
+            chat_id=100,
+            sender_id=100,
+            raw_text="/model fallback pro,lite",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(fb_ev)
         assert ctx.settings.ai_fallback_models == ("gemini-2.5-pro", "gemini-2.5-flash-lite")
 
-        ai_ev = FakeMsg(id=4, chat_id=100, sender_id=100, raw_text=".ai --model pro explain", out=True, is_private=True, chat=me)
+        ai_ev = FakeMsg(
+            id=4,
+            chat_id=100,
+            sender_id=100,
+            raw_text=".ai --model pro explain",
+            out=True,
+            is_private=True,
+            chat=me,
+        )
         await client.emit(ai_ev)
         assert ai_ev.edited[-1] == "Model override ok"
         assert any("gemini-2.5-pro:generateContent" in u for u in seen_urls)
@@ -602,4 +688,3 @@ async def test_model_command_list_set_fallback_and_ai_override(tmp_path: Path) -
         await agent.shutdown()
         await ai.close()
         storage.close()
-

@@ -73,9 +73,7 @@ class ToolRegistry:
             if spec.permission_level > max_level:
                 continue
             props = spec.input_schema.get("properties", {})
-            args_desc = ", ".join(
-                f"{k}: {v.get('type', 'string')}" for k, v in props.items()
-            )
+            args_desc = ", ".join(f"{k}: {v.get('type', 'string')}" for k, v in props.items())
             lines.append(f"- {spec.name}({args_desc}): {spec.description}")
         return "\n".join(lines)
 
@@ -90,15 +88,17 @@ class ToolRegistry:
             logger.warning("Tool rejected (unknown) | tool=%r | chat=%s", name, ctx.chat_id)
             raise ToolExecutionError(f"Unknown tool: {name!r}")
 
-        if not ctx.is_private_owner and spec.name in {"workspace_file_reader", "note_writer", "memory_save", "webpage_reader"}:
-            logger.warning(
-                "Tool denied (private-only) | tool=%s | chat=%s", spec.name, ctx.chat_id
-            )
+        if not ctx.is_private_owner and spec.name in {
+            "workspace_file_reader",
+            "note_writer",
+            "memory_save",
+            "webpage_reader",
+        }:
+            logger.warning("Tool denied (private-only) | tool=%s | chat=%s", spec.name, ctx.chat_id)
             raise PermissionDeniedError("Tool is restricted to the private operator context.")
         if spec.permission_level > ctx.max_permission_level:
             if not (
-                spec.permission_level == PermissionLevel.APPROVAL_REQUIRED
-                and spec.name in ctx.approved_tools
+                spec.permission_level == PermissionLevel.APPROVAL_REQUIRED and spec.name in ctx.approved_tools
             ):
                 logger.warning(
                     "Tool denied (level %d > %d) | tool=%s | chat=%s",
@@ -108,7 +108,8 @@ class ToolRegistry:
                     ctx.chat_id,
                 )
                 raise PermissionDeniedError(
-                    f"Tool {spec.name!r} (Level {int(spec.permission_level)}) is not permitted in this context."
+                    f"Tool {spec.name!r} (Level {int(spec.permission_level)}) "
+                    "is not permitted in this context."
                 )
 
         validated = _validate_arguments(spec.input_schema, arguments)
@@ -125,7 +126,7 @@ class ToolRegistry:
                 spec.handler(validated, ctx),
                 timeout=spec.timeout_seconds,
             )
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             elapsed_ms = (time.perf_counter() - t0) * 1000.0
             logger.warning(
                 "Tool timed out | tool=%s | chat=%s | timeout=%.1fs | elapsed=%.0fms",
@@ -198,4 +199,3 @@ def _validate_arguments(schema: dict[str, Any], arguments: dict[str, Any]) -> di
                 raise ToolExecutionError(f"Argument {key!r} must be of type {expected_type}.")
         cleaned[key] = value
     return cleaned
-

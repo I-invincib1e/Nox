@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 _RULE_TABLES = frozenset({"forward_rules", "watch_rules", "archive_rules"})
 
 
 def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +96,9 @@ class Storage:
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        if str(db_path) != ":memory:":
+            self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -181,9 +184,7 @@ class Storage:
     # -- AFK ------------------------------------------------------------------
 
     def get_afk(self) -> AfkState:
-        row = self._conn.execute(
-            "SELECT enabled, reason, since FROM afk_state WHERE id = 1"
-        ).fetchone()
+        row = self._conn.execute("SELECT enabled, reason, since FROM afk_state WHERE id = 1").fetchone()
         since = datetime.fromisoformat(row["since"]) if row["since"] else None
         return AfkState(enabled=bool(row["enabled"]), reason=row["reason"], since=since)
 
@@ -234,7 +235,15 @@ class Storage:
             cur = self._conn.execute(
                 """
                 INSERT INTO forward_rules
-                    (source_chat_id, source_title, target_chat_id, target_title, keyword_filter, enabled, created_at)
+                    (
+                        source_chat_id,
+                        source_title,
+                        target_chat_id,
+                        target_title,
+                        keyword_filter,
+                        enabled,
+                        created_at
+                    )
                 VALUES (?, ?, ?, ?, ?, 1, ?)
                 """,
                 (source_chat_id, source_title, target_chat_id, target_title, keyword_filter.strip(), now),
@@ -332,7 +341,8 @@ class Storage:
         with self._conn:
             self._conn.execute(
                 """
-                INSERT INTO archive_rules (source_chat_id, source_title, target, target_title, enabled, created_at)
+                INSERT INTO archive_rules
+                    (source_chat_id, source_title, target, target_title, enabled, created_at)
                 VALUES (?, ?, ?, ?, 1, ?)
                 ON CONFLICT(source_chat_id) DO UPDATE SET
                     source_title = excluded.source_title,
@@ -429,9 +439,7 @@ class Storage:
     # -- AI auto-reply rules --------------------------------------------------
 
     def get_autoreply_rule(self, scope: str) -> AutoReplyRule | None:
-        row = self._conn.execute(
-            "SELECT * FROM autoreply_rules WHERE scope = ?", (scope,)
-        ).fetchone()
+        row = self._conn.execute("SELECT * FROM autoreply_rules WHERE scope = ?", (scope,)).fetchone()
         return self._row_to_autoreply_rule(row) if row else None
 
     def set_autoreply_rule(
@@ -444,9 +452,7 @@ class Storage:
         existing = self.get_autoreply_rule(scope)
         next_enabled = existing.enabled if (enabled is None and existing) else bool(enabled)
         next_prompt = (
-            existing.system_prompt
-            if (system_prompt is None and existing)
-            else (system_prompt or "").strip()
+            existing.system_prompt if (system_prompt is None and existing) else (system_prompt or "").strip()
         )
         now = _utc_now_iso()
         with self._conn:
@@ -480,9 +486,7 @@ class Storage:
 
     def get_log_chat(self) -> tuple[int, str] | None:
         """Return configured (chat_id, title) for operational log channel, or None."""
-        id_row = self._conn.execute(
-            "SELECT value FROM bot_settings WHERE key = 'log_chat_id'"
-        ).fetchone()
+        id_row = self._conn.execute("SELECT value FROM bot_settings WHERE key = 'log_chat_id'").fetchone()
         if id_row is None or not str(id_row["value"]).strip():
             return None
         title_row = self._conn.execute(
@@ -495,7 +499,10 @@ class Storage:
         """Persist operational log channel ID and title."""
         now = _utc_now_iso()
         with self._conn:
-            for key, value in (("log_chat_id", str(chat_id)), ("log_chat_title", title.strip() or str(chat_id))):
+            for key, value in (
+                ("log_chat_id", str(chat_id)),
+                ("log_chat_title", title.strip() or str(chat_id)),
+            ):
                 self._conn.execute(
                     """
                     INSERT INTO bot_settings (key, value, updated_at)
@@ -538,4 +545,3 @@ class Storage:
                 """,
                 ("1" if enabled else "0", now),
             )
-

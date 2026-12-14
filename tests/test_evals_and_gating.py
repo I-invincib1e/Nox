@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -161,7 +161,7 @@ async def test_usage_and_health_commands_with_control_chat_guard(tmp_path: Path)
     )
     me = User(id=100, first_name="Owner", username="owner", bot=False)
     bob = User(id=200, first_name="Bob", username="bob", bot=False)
-    group = Chat(id=500, title="Devs", photo=None, date=datetime.now(timezone.utc), participants_count=3, version=1)
+    group = Chat(id=500, title="Devs", photo=None, date=datetime.now(UTC), participants_count=3, version=1)
     client = _FakeClient(me)
     storage = Storage(settings.database_path)
     ai = AIService(settings, transport=httpx.MockTransport(handler))
@@ -184,11 +184,15 @@ async def test_usage_and_health_commands_with_control_chat_guard(tmp_path: Path)
     load_plugins(ctx)
 
     try:
-        ai_ev = _FakeMsg(id=1, chat_id=100, sender_id=100, raw_text="/ai explain", out=True, is_private=True, chat=me)
+        ai_ev = _FakeMsg(
+            id=1, chat_id=100, sender_id=100, raw_text="/ai explain", out=True, is_private=True, chat=me
+        )
         await client.emit(ai_ev)
         assert ai_ev.edited[-1] == "Concise private answer"
 
-        usage_ev = _FakeMsg(id=2, chat_id=100, sender_id=100, raw_text="/usage", out=True, is_private=True, chat=me)
+        usage_ev = _FakeMsg(
+            id=2, chat_id=100, sender_id=100, raw_text="/usage", out=True, is_private=True, chat=me
+        )
         await client.emit(usage_ev)
         out = usage_ev.edited[-1]
         assert "AI Telemetry (Last 24h)" in out
@@ -196,20 +200,35 @@ async def test_usage_and_health_commands_with_control_chat_guard(tmp_path: Path)
         assert "gemini-3.5-flash-lite" in out
 
         # Non-owner or group cannot access /usage
-        grp_usage = _FakeMsg(id=3, chat_id=-500, sender_id=200, raw_text="/usage", out=False, is_group=True, sender=bob, chat=group)
+        grp_usage = _FakeMsg(
+            id=3,
+            chat_id=-500,
+            sender_id=200,
+            raw_text="/usage",
+            out=False,
+            is_group=True,
+            sender=bob,
+            chat=group,
+        )
         await client.emit(grp_usage)
         assert not grp_usage.replied and not grp_usage.edited
 
-        owner_grp_usage = _FakeMsg(id=4, chat_id=-500, sender_id=100, raw_text="/usage", out=True, is_group=True, chat=group)
+        owner_grp_usage = _FakeMsg(
+            id=4, chat_id=-500, sender_id=100, raw_text="/usage", out=True, is_group=True, chat=group
+        )
         await client.emit(owner_grp_usage)
         assert "available only in Saved Messages" in owner_grp_usage.edited[-1]
 
-        health_ev = _FakeMsg(id=5, chat_id=100, sender_id=100, raw_text="/health static", out=True, is_private=True, chat=me)
+        health_ev = _FakeMsg(
+            id=5, chat_id=100, sender_id=100, raw_text="/health static", out=True, is_private=True, chat=me
+        )
         await client.emit(health_ev)
         assert "AI usage (24h)" in health_ev.edited[-1]
         assert "360 tok" in health_ev.edited[-1]
 
-        reset_ev = _FakeMsg(id=6, chat_id=100, sender_id=100, raw_text="/usage reset", out=True, is_private=True, chat=me)
+        reset_ev = _FakeMsg(
+            id=6, chat_id=100, sender_id=100, raw_text="/usage reset", out=True, is_private=True, chat=me
+        )
         await client.emit(reset_ev)
         assert "Cleared `1`" in reset_ev.edited[-1]
     finally:
@@ -239,59 +258,115 @@ async def test_calibrated_gating_and_fallback_drift_guard() -> None:
             return httpx.Response(
                 200,
                 json={
-                    "candidates": [{"content": {"parts": [{"text": json.dumps({
-                        "action": "REPLY",
-                        "signal_tier": "MEDIUM",
-                        "social_state": "discussion",
-                        "addressed_to": "open_floor",
-                        "reason": "Fallback chatter wants to jump in.",
-                        "style": "casual",
-                    })}]}}],
-                    "usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 30, "totalTokenCount": 150},
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "action": "REPLY",
+                                                "signal_tier": "MEDIUM",
+                                                "social_state": "discussion",
+                                                "addressed_to": "open_floor",
+                                                "reason": "Fallback chatter wants to jump in.",
+                                                "style": "casual",
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 120,
+                        "candidatesTokenCount": 30,
+                        "totalTokenCount": 150,
+                    },
                 },
             )
         if mode["scenario"] == "primary_medium":
             return httpx.Response(
                 200,
                 json={
-                    "candidates": [{"content": {"parts": [{"text": json.dumps({
-                        "action": "REPLY",
-                        "signal_tier": "MEDIUM",
-                        "social_state": "discussion",
-                        "addressed_to": "open_floor",
-                        "reason": "Primary sees solid opening.",
-                        "style": "technical",
-                    })}]}}],
-                    "usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 30, "totalTokenCount": 150},
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "action": "REPLY",
+                                                "signal_tier": "MEDIUM",
+                                                "social_state": "discussion",
+                                                "addressed_to": "open_floor",
+                                                "reason": "Primary sees solid opening.",
+                                                "style": "technical",
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 120,
+                        "candidatesTokenCount": 30,
+                        "totalTokenCount": 150,
+                    },
                 },
             )
         if mode["scenario"] == "sensitive":
             return httpx.Response(
                 200,
                 json={
-                    "candidates": [{"content": {"parts": [{"text": json.dumps({
-                        "action": "REACT",
-                        "reaction": "❤",
-                        "signal_tier": "MEDIUM",
-                        "social_state": "distress",
-                        "addressed_to": "open_floor",
-                        "reason": "Supportive heart.",
-                        "style": "casual",
-                    })}]}}],
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "action": "REACT",
+                                                "reaction": "❤",
+                                                "signal_tier": "MEDIUM",
+                                                "social_state": "distress",
+                                                "addressed_to": "open_floor",
+                                                "reason": "Supportive heart.",
+                                                "style": "casual",
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ],
                 },
             )
         if mode["scenario"] == "storytelling":
             return httpx.Response(
                 200,
                 json={
-                    "candidates": [{"content": {"parts": [{"text": json.dumps({
-                        "action": "REPLY",
-                        "signal_tier": "MEDIUM",
-                        "social_state": "storytelling",
-                        "addressed_to": "open_floor",
-                        "reason": "Responding mid-story.",
-                        "style": "casual",
-                    })}]}}],
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {
+                                        "text": json.dumps(
+                                            {
+                                                "action": "REPLY",
+                                                "signal_tier": "MEDIUM",
+                                                "social_state": "storytelling",
+                                                "addressed_to": "open_floor",
+                                                "reason": "Responding mid-story.",
+                                                "style": "casual",
+                                            }
+                                        )
+                                    }
+                                ]
+                            }
+                        }
+                    ],
                 },
             )
         return httpx.Response(503, json={"error": {"message": "All models down"}})
@@ -397,21 +472,61 @@ async def test_eval_runner_offline_end_to_end() -> None:
         body = json.loads(request.content.decode())
         text = str(body["contents"])
         if "Reconsidering a held turn: True" in text:
-            payload = {"action": "IGNORE", "signal_tier": "NONE", "social_state": "resolution", "addressed_to": "open_floor", "reason": "Resolved", "style": "casual"}
+            payload = {
+                "action": "IGNORE",
+                "signal_tier": "NONE",
+                "social_state": "resolution",
+                "addressed_to": "open_floor",
+                "reason": "Resolved",
+                "style": "casual",
+            }
         elif "mentioned=True" in text or "reply_to_me=True" in text or "question_cue=True" in text:
-            payload = {"action": "REPLY", "signal_tier": "HIGH", "social_state": "question", "addressed_to": "self" if "mentioned=True" in text else "open_floor", "reason": "Clear question", "style": "technical"}
+            payload = {
+                "action": "REPLY",
+                "signal_tier": "HIGH",
+                "social_state": "question",
+                "addressed_to": "self" if "mentioned=True" in text else "open_floor",
+                "reason": "Clear question",
+                "style": "technical",
+            }
         elif "Give me a second" in text or "Wait let me type" in text:
-            payload = {"action": "HOLD", "signal_tier": "LOW", "social_state": "storytelling", "addressed_to": "other", "reason": "Someone typing", "style": "casual"}
+            payload = {
+                "action": "HOLD",
+                "signal_tier": "LOW",
+                "social_state": "storytelling",
+                "addressed_to": "other",
+                "reason": "Someone typing",
+                "style": "casual",
+            }
         elif "shipped v2.0" in text:
-            payload = {"action": "REACT", "reaction": "🎉", "signal_tier": "LOW", "social_state": "discussion", "addressed_to": "open_floor", "reason": "Celebrate", "style": "casual"}
+            payload = {
+                "action": "REACT",
+                "reaction": "🎉",
+                "signal_tier": "LOW",
+                "social_state": "discussion",
+                "addressed_to": "open_floor",
+                "reason": "Celebrate",
+                "style": "casual",
+            }
         else:
-            payload = {"action": "IGNORE", "signal_tier": "NONE", "social_state": "banter", "addressed_to": "other", "reason": "Stay quiet", "style": "casual"}
+            payload = {
+                "action": "IGNORE",
+                "signal_tier": "NONE",
+                "social_state": "banter",
+                "addressed_to": "other",
+                "reason": "Stay quiet",
+                "style": "casual",
+            }
 
         return httpx.Response(
             200,
             json={
                 "candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}],
-                "usageMetadata": {"promptTokenCount": 200, "candidatesTokenCount": 40, "totalTokenCount": 240},
+                "usageMetadata": {
+                    "promptTokenCount": 200,
+                    "candidatesTokenCount": 40,
+                    "totalTokenCount": 240,
+                },
             },
         )
 

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from telethon import events
+from telethon.errors import FloodWaitError, RPCError
 
 from telebot.commands import BotContext
 from telebot.utils.telegram import edit_or_reply
@@ -17,7 +19,7 @@ logger = logging.getLogger(__name__)
 def _human_elapsed(since: datetime | None) -> str:
     if since is None:
         return "just now"
-    seconds = max(0, int((datetime.now(timezone.utc) - since).total_seconds()))
+    seconds = max(0, int((datetime.now(UTC) - since).total_seconds()))
     hours, rem = divmod(seconds, 3600)
     minutes, secs = divmod(rem, 60)
     if hours:
@@ -95,10 +97,24 @@ def setup(ctx: BotContext) -> None:
         if last is not None and (now - last) < cooldown:
             return
 
+        if len(last_replied_at) >= 500:
+            cutoff = now - max(cooldown, 60.0)
+            stale_keys = [cid for cid, ts in last_replied_at.items() if ts < cutoff]
+            for cid in stale_keys:
+                last_replied_at.pop(cid, None)
+            while len(last_replied_at) >= 500:
+                oldest_key = next(iter(last_replied_at))
+                last_replied_at.pop(oldest_key, None)
+
         last_replied_at[chat_id] = now
         away_for = _human_elapsed(state.since)
         reason_part = f"\n**Reason:** {state.reason}" if state.reason else ""
-        await event.reply(f"I'm currently AFK (since `{away_for}` ago).{reason_part}")
+        try:
+            await event.reply(f"I'm currently AFK (since `{away_for}` ago).{reason_part}")
+        except FloodWaitError as exc:
+            await asyncio.sleep(min(int(getattr(exc, "seconds", 1)) + 1, 60))
+        except RPCError:
+            pass
         logger.info(
             "AFK auto-reply sent | chat=%s | sender=%s | private=%s | away=%s",
             chat_id,
@@ -109,4 +125,3 @@ def setup(ctx: BotContext) -> None:
 
     ctx.add_listener(on_outgoing_message, events.NewMessage(outgoing=True))
     ctx.add_listener(on_incoming_message, events.NewMessage(incoming=True))
-
